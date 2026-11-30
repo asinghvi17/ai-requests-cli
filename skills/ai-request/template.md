@@ -7,6 +7,8 @@ deliver: pr                # pr | artifact | comment
 repos:                     # omit for none
   - url: https://github.com/org/repo.git
     ref: main              # a branch, for deliver: pr
+    # fork: alice          # push to alice's fork and open a cross-repo PR (a draft unless draft: false)
+    # draft: true          # open the PR as a draft (default: true with fork, false without)
   - url: https://github.com/org/docs.git
     ref: main
     deliver: none          # read-only

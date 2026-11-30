@@ -45,7 +45,33 @@ export interface RepoEntry {
   path: string;
   /** `none`: read-only, never pushed. Absent: delivered as the request's `deliver` says. */
   deliver?: 'none';
+  /** `deliver: pr` only: the owner of the fork (`<fork>/<name>`) the branch is pushed to; the PR is cross-repo. */
+  fork?: string;
+  /** `deliver: pr` only, as written: whether the PR is a draft. Absent: a draft exactly when `fork` is set (`isDraft`). */
+  draft?: boolean;
 }
+
+/** Whether the entry's pull request is opened as a draft: `draft`, or by default exactly when it comes from a fork. */
+export function isDraft(entry: RepoEntry): boolean {
+  return entry.draft ?? entry.fork !== undefined;
+}
+
+/** `https://<host>/<owner>/<name>[.git]`, the URL shape a `repos` entry with `fork` must have: owner and name. */
+const OWNER_NAME_URL = /^https:\/\/[^/]+\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
+
+/**
+ * Where `deliver: pr` pushes the entry's branch (spec/v0.md §6): with `fork`, the fork
+ * `https://<host>/<fork>/<name>.git` on the url's host; otherwise the entry's own `url`.
+ */
+export function pushUrl(entry: RepoEntry): string {
+  if (entry.fork === undefined) return entry.url;
+  const m = OWNER_NAME_URL.exec(entry.url);
+  if (!m) throw new Error(`${entry.url} has no owner and name to fork`);
+  return `https://${new URL(entry.url).host}/${entry.fork}/${m[2]}.git`;
+}
+
+/** A GitHub account or organization name: what `fork` names. */
+export const LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 /** `resume`: where an earlier claim's checkpoint left off (written by `air retry` from a `partial` result). */
 export interface Resume {
@@ -459,7 +485,7 @@ function validateFields(entries: Map<string, Entry>, closeLine: number, errors: 
 
   // Unquoted values a YAML 1.2 parser would read as bool, null or a number must be quoted in string
   // fields. Other errors on those lines would only repeat the problem, so they're dropped below.
-  const nonStringLines = nonStringErrors(entries, INTEGER_FIELDS, err);
+  const nonStringLines = nonStringErrors(entries, TYPED_FIELDS, err);
   const firstNonString = errors.length;
 
   const get = (k: string) => entries.get(k);
@@ -535,7 +561,7 @@ function validateFields(entries: Map<string, Entry>, closeLine: number, errors: 
 
   // repos
   const repos: RepoEntry[] = [];
-  const repoLines: { item: number; ref?: number }[] = [];
+  const repoLines: RepoLines[] = [];
   let reposOk = true;
   const reposE = get('repos');
   if (reposE) {
@@ -612,6 +638,12 @@ function validateFields(entries: Map<string, Entry>, closeLine: number, errors: 
         }
       });
     }
+    if (deliver && deliver !== 'pr' && reposOk) {
+      repos.forEach((r, i) => {
+        const line = repoLines[i]!.pushes;
+        if (line !== undefined) err(line, 'value', `\`repos[${i}]\` sets \`${r.fork !== undefined ? 'fork' : 'draft'}\`, which only \`deliver: pr\` uses; \`deliver: ${deliver}\` pushes nothing`);
+      });
+    }
   }
 
   // deadline
@@ -649,11 +681,19 @@ function validateFields(entries: Map<string, Entry>, closeLine: number, errors: 
   return req;
 }
 
+/** Where a `repos` entry's parts are: the entry, its `ref`, and its first `fork` or `draft` line. */
+interface RepoLines {
+  item: number;
+  ref?: number;
+  pushes?: number;
+}
+
 /** One `repos` entry, or undefined after reporting why it's invalid. */
-function repoEntry(item: Scalar | MapNode, name: string, err: Report): { entry: RepoEntry; lines: { item: number; ref?: number } } | undefined {
-  const m = scalarMap(item, name, item.line, ['url'], ['ref', 'pr', 'path', 'deliver'], err);
+function repoEntry(item: Scalar | MapNode, name: string, err: Report): { entry: RepoEntry; lines: RepoLines } | undefined {
+  const m = scalarMap(item, name, item.line, ['url'], ['ref', 'pr', 'path', 'deliver', 'fork', 'draft'], err);
   if (!m) return undefined;
   const [url, ref, pr, path, deliver] = [m.get('url'), m.get('ref'), m.get('pr'), m.get('path'), m.get('deliver')];
+  const [fork, draft] = [m.get('fork'), m.get('draft')];
   let bad = false;
   const fail: Report = (line, code, message) => {
     bad = true;
@@ -668,6 +708,16 @@ function repoEntry(item: Scalar | MapNode, name: string, err: Report): { entry: 
   if (deliver && deliver.value !== 'none') {
     fail(deliver.line, 'value', `\`${name}.deliver\` can only be \`none\` (read-only, never pushed); omit it to deliver this repo as the request's \`deliver\` says`);
   }
+  for (const k of [fork, draft]) {
+    if (k && deliver) fail(k.line, 'value', `\`${name}\` has \`deliver: none\`, so it is never pushed: drop \`${k === fork ? 'fork' : 'draft'}\``);
+  }
+  if (fork) {
+    const owner = url && OWNER_NAME_URL.exec(url.value)?.[1];
+    if (!LOGIN_RE.test(fork.value)) fail(fork.line, 'value', `\`${name}.fork\` must be a GitHub account or organization name (letters, digits and \`-\`, not first): \`${fork.value}\``);
+    else if (url && !owner) fail(fork.line, 'value', `\`${name}.fork\` needs \`${name}.url\` to be https://HOST/OWNER/NAME, so the fork is ${fork.value}/NAME`);
+    else if (owner && owner.toLowerCase() === fork.value.toLowerCase()) fail(fork.line, 'value', `\`${name}.fork\` names ${fork.value}, which owns the repo itself; omit \`fork\` to push there, or name the account whose fork to push to`);
+  }
+  if (draft && (draft.quoted || !['true', 'false'].includes(draft.value))) fail(draft.line, 'type', `\`${name}.draft\` must be \`true\` or \`false\`, unquoted`);
   if (path && !isSafePath(path.value)) {
     fail(path.line, 'value', `\`${name}.path\` must be a relative folder like \`billing\` or \`deps/billing\`: segments of letters, digits, \`.\`, \`_\` and \`-\` that start with a letter, digit or \`_\`, separated by \`/\``);
   } else if (!path && url && !bad && !isSafePath(repoName(url.value))) {
@@ -678,8 +728,11 @@ function repoEntry(item: Scalar | MapNode, name: string, err: Report): { entry: 
   if (ref) entry.ref = ref.value;
   if (pr) entry.pr = Number(pr.value);
   if (deliver) entry.deliver = 'none';
-  const lines: { item: number; ref?: number } = { item: item.line };
+  if (fork) entry.fork = fork.value;
+  if (draft) entry.draft = draft.value === 'true';
+  const lines: RepoLines = { item: item.line };
   if (ref) lines.ref = ref.line;
+  if (fork ?? draft) lines.pushes = (fork ?? draft)!.line;
   return { entry, lines };
 }
 
@@ -716,6 +769,10 @@ export function checkResume(v: Value, name: string, line: number, err: Report, r
         else if (target.deliver === 'none') fail(repo.line, 'value', `\`${at}.repo\` names \`${repo.value}\`, which has \`deliver: none\`: read-only repos have no checkpoint branch`);
       }
       if (!isGitRef(branch.value)) fail(branch.line, 'value', `\`${at}.branch\` is not a valid branch name: \`${branch.value}\``);
+      else if (repos?.find((r) => r.path === repo.value)?.fork !== undefined && !/^air\/[0-9]+(?:-[0-9]+)?$/.test(branch.value)) {
+        // A fork is pushed with the server's credentials whoever asks (§6): only air's own branches there.
+        fail(branch.line, 'value', `\`${at}.branch\` is in a fork, where air pushes only \`air/<N>\` and \`air/<N>-<k>\` branches: \`${branch.value}\``);
+      }
       if (!isSha(sha.value)) fail(sha.line, 'value', `\`${at}.sha\` must be a full commit SHA (40 or 64 lowercase hex digits)`);
       if (branches.some((x) => x.repo === repo.value)) fail(repo.line, 'value', `\`${name}.branches\` lists \`${repo.value}\` twice`);
       branches.push({ repo: repo.value, branch: branch.value, sha: sha.value });
@@ -803,13 +860,14 @@ export function scalarMap(v: Value, name: string, line: number, required: readon
 }
 
 /**
- * Reports every unquoted value that YAML 1.2 reads as a null, boolean or number, outside `numeric`
- * fields (paths like `context.bytes`; list indices are left out). Returns the lines reported.
+ * Reports every unquoted value that YAML 1.2 reads as a null, boolean or number, outside `typed`
+ * fields (integer or boolean fields, as paths like `context.bytes`; list indices are left out). Returns the
+ * lines reported.
  */
-export function nonStringErrors(entries: Map<string, Entry>, numeric: readonly string[], err: Report): Set<number> {
+export function nonStringErrors(entries: Map<string, Entry>, typed: readonly string[], err: Report): Set<number> {
   const lines = new Set<number>();
   const check = (path: string, shown: string, sc: Scalar) => {
-    const kind = sc.quoted || numeric.includes(path) ? undefined : yamlNonStringKind(sc.value);
+    const kind = sc.quoted || typed.includes(path) ? undefined : yamlNonStringKind(sc.value);
     if (!kind) return;
     err(sc.line, 'type', `\`${shown}\`: YAML reads unquoted \`${sc.value}\` as a ${kind}; quote it: "${sc.value}"`);
     lines.add(sc.line);
@@ -823,8 +881,8 @@ export function nonStringErrors(entries: Map<string, Entry>, numeric: readonly s
   return lines;
 }
 
-/** Fields whose values are integers rather than strings. */
-const INTEGER_FIELDS = ['air', 'context.bytes', 'repos.pr', 'resume.out.bytes'];
+/** Fields whose values are integers or booleans rather than strings. */
+const TYPED_FIELDS = ['air', 'context.bytes', 'repos.pr', 'repos.draft', 'resume.out.bytes'];
 
 /** What a YAML 1.2 (core schema) parser makes of a plain scalar, if not a string. */
 export function yamlNonStringKind(v: string): 'null' | 'boolean' | 'number' | undefined {

@@ -70,6 +70,19 @@ export interface RequestsRepo {
   permission(repo: string, login: string): Promise<Permission>;
   /** The head of pull request `n` of any repo (`owner/name`) on the same host. */
   pullHead(repo: string, n: number): Promise<PullHead>;
+  /** Any repo (`owner/name`) on the same host, with what it is a fork of; undefined when GitHub has none. */
+  repoInfo(repo: string): Promise<RepoInfo | undefined>;
+  /** Forks `repo` (`owner/name`) to the caller's account; resolves to the fork's `owner/name`. */
+  createFork(repo: string): Promise<string>;
+}
+
+/** A repo as `repoInfo` reads it. */
+export interface RepoInfo {
+  /** `owner/name`. */
+  fullName: string;
+  /** For a fork: the repo it was forked from, and the root of its fork network (`owner/name`). */
+  parent?: string;
+  source?: string;
 }
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -187,6 +200,26 @@ export function requestsRepo(repo: string, gh: Gh = createGh()): RequestsRepo {
       const p = await gh.api<{ head: { ref: string; sha: string; repo: { clone_url: string } | null } }>(`repos/${target}/pulls/${n}`);
       if (!p.head.repo) throw new GhError('not_found', `${target}#${n}: the pull request's head repo is gone`);
       return { ref: p.head.ref, sha: p.head.sha, cloneUrl: p.head.repo.clone_url };
+    },
+    async repoInfo(target) {
+      checkRepo(target);
+      let r: { full_name: string; fork?: boolean; parent?: { full_name: string }; source?: { full_name: string } };
+      try {
+        r = await gh.api(`repos/${target}`);
+      } catch (e) {
+        if (e instanceof GhError && e.kind === 'not_found') return undefined;
+        throw e;
+      }
+      return {
+        fullName: r.full_name,
+        ...(r.fork && r.parent ? { parent: r.parent.full_name } : {}),
+        ...(r.fork && r.source ? { source: r.source.full_name } : {}),
+      };
+    },
+    async createFork(target) {
+      checkRepo(target);
+      const r = await gh.api<{ full_name: string }>(`repos/${target}/forks`, { method: 'POST', body: {} });
+      return r.full_name;
     },
   };
   return self;

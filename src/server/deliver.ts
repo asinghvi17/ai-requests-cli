@@ -5,9 +5,9 @@
 import { existsSync, lstatSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  code, formatResult, sha256File, type AirResult, type Asset, type RepoEntry, type Request, type Resume, type ResultUsage,
+  code, formatResult, isDraft, pushUrl, sha256File, type AirResult, type Asset, type RepoEntry, type Request, type Resume, type ResultUsage,
 } from '../request/index.ts';
-import { delivers } from './repos.ts';
+import { delivers, isForkOf } from './repos.ts';
 import { PROGRESS_FILE } from '../agents/index.ts';
 import { readState, updateState, type JobRecord, type RepoDelivery, type State, type UploadedAsset } from './workspace-state.ts';
 import type { ServeContext } from './context.ts';
@@ -195,6 +195,29 @@ async function deliverArtifact(ctx: ServeContext, dir: string, state: State, foo
 /** Options that keep a repo's own config from running anything (hooks, fsmonitor) while air reads it. */
 const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
 
+/**
+ * Before the first push to a `fork` entry's fork (§6): checks again that it is a fork of the entry's repo, or,
+ * if it is missing and this server's own, creates it with gh. A missing fork of anyone else throws: the claim
+ * checks said it was there.
+ */
+async function ensureFork(ctx: ServeContext, state: State, entry: RepoEntry): Promise<void> {
+  const repo = githubRepo(entry.url, ctx.ghHost);
+  if ('error' in repo) throw new Error(repo.error);
+  const target = repo.repo;
+  const fork = `${entry.fork}/${target.split('/')[1]}`;
+  const info = await ctx.gh.repoInfo(fork);
+  if (info) {
+    if (!isForkOf(info, target)) throw new Error(`${info.fullName} is not a fork of ${target}; air pushes only to a fork of it`);
+    return;
+  }
+  const viewer = await ctx.gh.viewer();
+  if (entry.fork!.toLowerCase() !== viewer.toLowerCase()) throw new Error(`the fork ${fork} doesn't exist, and air creates a missing fork only for a server running as ${entry.fork}`);
+  const made = await ctx.gh.createFork(target);
+  // GitHub names a fork `<name>-1` when the account has another repo called `<name>`: that is not where we push.
+  if (made.toLowerCase() !== fork.toLowerCase()) throw new Error(`GitHub forked ${target} to ${made}, not ${fork}`);
+  ctx.log(`#${state.issue}: forked ${target} to ${made}`);
+}
+
 /** A failed push says why, and whether that is the agent having made no commits (`none`). */
 type Pushed = { ok: true; branch: string; sha: string } | { ok: false; none: boolean; detail: string };
 
@@ -202,19 +225,21 @@ type Pushed = { ok: true; branch: string; sha: string } | { ok: false; none: boo
  * Pushes the agent's work in `repo/<path>` (§6), or says why there is nothing to push: no commits beyond the
  * commit the entry resolved to when claimed. A resumed request continues its checkpoint's branch (`resume`,
  * §11): the push moves that branch on, as long as it still points where the checkpoint left it. Otherwise the
- * work goes to the first free `air/<N>[-k]` branch of the entry's url. The chosen branch and the pushed commit
- * are recorded per repo, so a retry pushes the same branch. Transient failures throw.
+ * work goes to the first free `air/<N>[-k]` branch of the entry's fork, with `fork`, or of its url. The chosen
+ * branch and the pushed commit are recorded per repo, so a retry pushes the same branch. Transient failures
+ * throw.
  */
 async function pushWork(ctx: ServeContext, dir: string, state: State, request: Request, entry: RepoEntry): Promise<Pushed> {
   const repoDir = join(dir, 'repo', entry.path);
-  const url = entry.url;
+  // Where the branch goes: the entry's fork if it names one (never the entry's url then), else its url.
+  const url = pushUrl(entry);
   const base = state.repos.find((r) => r.path === entry.path)?.sha;
   if (!base) throw new Error(`the claim recorded no commit for repo/${entry.path}`);
   const done = repoRecord(dir, entry.path);
   if (done.branch && done.sha) return { ok: true, branch: done.branch, sha: done.sha };
   // The agent controlled repo/<path> (its config, hooks, remotes): air only reads commits from it, without
-  // credentials, into a fresh bare repo, and talks to the entry's url (the URL the permission checks
-  // covered) from there with the volunteer's credentials.
+  // credentials, into a fresh bare repo, and pushes from there to `url` (the repo the permission checks
+  // covered) with the volunteer's credentials.
   const clean = join(dir, '.air-push.git');
   rmSync(clean, { recursive: true, force: true });
   const init = await git(['init', '--quiet', '--bare', clean], dir, ctx.env);
@@ -232,8 +257,8 @@ async function pushWork(ctx: ServeContext, dir: string, state: State, request: R
   if (fetchHead.code !== 0 && !/couldn't find remote ref HEAD/.test(fetchHead.stderr)) return unreadable(fetchHead);
   // Commits count from the commit the entry resolved to; if the agent's history doesn't hold it, fetch it.
   if ((await g(['cat-file', '-e', `${base}^{commit}`])).code !== 0) {
-    const fetchBase = await g(['fetch', '--quiet', '--no-tags', '--', url, base]);
-    if (fetchBase.code !== 0) throw new Error(`git fetch of ${base} from ${url} failed: ${fetchBase.stderr.trim()}`);
+    const fetchBase = await g(['fetch', '--quiet', '--no-tags', '--', entry.url, base]);
+    if (fetchBase.code !== 0) throw new Error(`git fetch of ${base} from ${entry.url} failed: ${fetchBase.stderr.trim()}`);
   }
   const ahead = async (rev: string) => Number((await g(['rev-list', '--count', rev, '--not', base])).stdout.trim()) || 0;
   let head: string | undefined;
@@ -245,6 +270,7 @@ async function pushWork(ctx: ServeContext, dir: string, state: State, request: R
   if (!head || !/^[0-9a-f]{40,64}$/.test(head)) {
     return { ok: false, none: true, detail: `no commits beyond \`${base.slice(0, 12)}\`. Uncommitted changes are not delivered.` };
   }
+  if (entry.fork !== undefined) await ensureFork(ctx, state, entry);
   const ls = await g(['ls-remote', '--heads', '--', url]);
   if (ls.code !== 0) throw new Error(`git ls-remote failed: ${ls.stderr.trim()}`);
   const heads = new Map(ls.stdout.split('\n').filter(Boolean).map((l) => {
@@ -277,6 +303,9 @@ async function pushWork(ctx: ServeContext, dir: string, state: State, request: R
   return { ok: true, branch, sha: head };
 }
 
+/** A pull request's head: the pushed branch, as `<fork>:<branch>` when it is in the entry's fork. */
+const headOf = (entry: RepoEntry, branch: string) => (entry.fork !== undefined ? `${entry.fork}:${branch}` : branch);
+
 /** Room in a pull request's body for the `Part of` line and each sibling's line. */
 const PR_LINE_ROOM = 512;
 
@@ -304,9 +333,9 @@ function prBody(ctx: ServeContext, state: State, summary: string, siblings: stri
 }
 
 /**
- * `deliver: pr` (§6): for each repo without `deliver: none` that has commits, push `air/<N>[-k]` and open a
- * pull request against the entry's `ref`; once all are open, add each one's siblings to its body. No repo
- * with commits fails the request.
+ * `deliver: pr` (§6): for each repo without `deliver: none` that has commits, push `air/<N>[-k]` (to its fork,
+ * with `fork`) and open a pull request against the entry's `ref`, a draft if `isDraft`; once all are open, add
+ * each one's siblings to its body. No repo with commits fails the request.
  */
 async function deliverPr(ctx: ServeContext, dir: string, state: State, request: Request, footer: string, usage: ResultUsage | undefined): Promise<Delivered> {
   const entries = request.repos.filter((e) => delivers(request, e));
@@ -323,13 +352,18 @@ async function deliverPr(ctx: ServeContext, dir: string, state: State, request: 
       unchanged &&= pushed.none;
       continue;
     }
-    const pr = { title: `air: ${state.title} (#${state.issue})`, head: pushed.branch, base: entry.ref!, body: prBody(ctx, state, summary, []) };
+    // From a fork, the PR is cross-repo: its head is `<fork>:<branch>`.
+    const head = headOf(entry, pushed.branch);
+    const pr = {
+      title: `air: ${state.title} (#${state.issue})`, head, base: entry.ref!, body: prBody(ctx, state, summary, []),
+      ...(isDraft(entry) ? { draft: true } : {}),
+    };
     let prUrl: string;
     try {
       prUrl = await ctx.api.createPull(target.repo, pr);
     } catch (e) {
       // A PR from an earlier attempt whose response was lost: use it.
-      const existing = await ctx.api.findPull(target.repo, pushed.branch).catch(() => undefined);
+      const existing = await ctx.api.findPull(target.repo, head).catch(() => undefined);
       if (!existing) throw e;
       prUrl = existing;
     }
@@ -348,7 +382,7 @@ async function deliverPr(ctx: ServeContext, dir: string, state: State, request: 
     }
   }
   const prs = opened.map(({ entry, rec }) => ({ repo: entry.path, url: rec.prUrl! }));
-  const list = opened.map(({ entry, rec }) => `- ${code(entry.path)}: ${rec.prUrl} from branch \`${rec.branch}\``).join('\n');
+  const list = opened.map(({ entry, rec }) => `- ${code(entry.path)}: ${isDraft(entry) ? 'draft ' : ''}${rec.prUrl} from branch \`${headOf(entry, rec.branch!)}\``).join('\n');
   const rest = without.length ? `\n\nNo pull request for:\n\n${without.join('\n')}` : '';
   return { ok: true, comment: `Opened ${opened.length === 1 ? 'a pull request' : `${opened.length} pull requests`}:\n\n${list}${rest}\n\n${footer}\n\n${doneResult(state, 'pr', usage, { prs })}` };
 }
@@ -372,7 +406,7 @@ export async function checkpoint(ctx: ServeContext, dir: string, state: State, r
     const pushed = await pushWork(ctx, dir, state, request, entry);
     if (pushed.ok) {
       resume.branches.push({ repo: entry.path, branch: pushed.branch, sha: pushed.sha });
-      lines.push(`- ${code(entry.path)}: the agent's commits, pushed to branch \`${pushed.branch}\` of ${entry.url} (\`${pushed.sha.slice(0, 12)}\`). Uncommitted changes are not kept.`);
+      lines.push(`- ${code(entry.path)}: the agent's commits, pushed to branch \`${pushed.branch}\` of ${pushUrl(entry)} (\`${pushed.sha.slice(0, 12)}\`). Uncommitted changes are not kept.`);
     } else {
       lines.push(`- ${code(entry.path)}: nothing pushed: ${pushed.detail}`);
     }

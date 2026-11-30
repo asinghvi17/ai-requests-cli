@@ -54,6 +54,15 @@ It starts the agent in a new tmux window and, once the agent's input box is up, 
 its first message. The task stays in `AIR_TASK.md` in the workspace, for the agent to read again. When the
 agent finishes, air delivers the result as a comment, a pull request or an artifact, as the request asks.
 
+For `deliver: pr`, air checks before it claims that your account can push where the branch goes, and
+that the requester can too. That is the repo itself, or with `fork: <owner>` on a repo, the fork
+`<owner>/<name>`: air checks through the GitHub API that it is a fork of the repo, pushes only there and
+opens a cross-repo pull request, a draft by default. If `<owner>` is your own account, air skips the
+requester check, pushes only `air/<N>` branches, and creates the fork with gh the first time it pushes if
+you don't have it yet. A fork under someone else's account that doesn't exist, or a repo under the fork's
+name that isn't a fork, gets a comment on the request and no claim. A repo or fork you can't push to is
+skipped without a comment, for another server.
+
 A request runs on the model tier its `model` names (`small`, `medium`, `large`; default `medium`), mapped by
 `[models.HARNESS]` in the config. Effort doesn't pick the tier: an S request without `model` runs on medium
 (Sonnet), and `model: small` runs it on Haiku.

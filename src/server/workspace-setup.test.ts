@@ -206,6 +206,43 @@ test('a resumed request checks out its checkpoint branch in the repo it names', 
   assert.match(task, new RegExp(`- \`repo/service/\`: ${SERVICE} checked out at the earlier work's checkpoint, \`${bare.dangling}\` on branch \`air/7\``));
 });
 
+test('a resumed request with `fork` fetches its checkpoint from the fork, where it was pushed', { timeout: 60_000 }, async () => {
+  // The fork holds a checkpoint commit the target doesn't.
+  const FORK = 'https://github.com/carol/service.git';
+  const d = mkdtempSync(join(tmpdir(), 'air-setup-fork-'));
+  dirs.push(d);
+  const forkBare = join(d, 'fork.git');
+  const work = join(d, 'work');
+  const as = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
+  execFileSync('git', ['clone', '-q', '--bare', bare.bare, forkBare]);
+  execFileSync('git', ['clone', '-q', '-b', 'main', forkBare, work]);
+  writeFileSync(join(work, 'README'), 'checkpoint\n');
+  execFileSync('git', ['-C', work, 'commit', '-q', '-am', 'wip in the fork'], { env: as });
+  execFileSync('git', ['-C', work, 'push', '-q', 'origin', 'HEAD:refs/heads/air/7']);
+  const sha = git(work, 'rev-parse', 'HEAD');
+  assert.throws(() => execFileSync('git', ['--git-dir', bare.bare, 'cat-file', '-e', sha], { stdio: 'ignore' }), 'not in the target');
+  const b = body([
+    'repos:', `  - url: ${SERVICE}`, '    ref: main', '    fork: carol', 'deliver: pr',
+    'resume:', '  branches:', '    - repo: service', '      branch: air/7', `      sha: "${sha}"`,
+  ], SECTIONS + CONTEXT);
+  const gh = fakeGitHub();
+  gh.addIssue({ number: 7, body: b, author: 'alice' });
+  gh.addRepo('carol/service', 'o/service');
+  for (const login of ['alice', 'bot']) gh.setPermission('carol/service', login, 'write');
+  const root = mkdtempSync(join(tmpdir(), 'air-setup-'));
+  dirs.push(root);
+  const env = insteadOfAll([[bare.bare, SERVICE], [forkBare, FORK]], SERVER_ENV);
+  const won = await claim({ gh, issue: 7, root, host: 'box-a', waitMs: 0, env, ghHost: 'github.com' });
+  assert.equal(won.status, 'won', JSON.stringify(won));
+  if (won.status !== 'won') return;
+  const r = await setup({ gh, issue: 7, root, host: 'box-a', env });
+  assert.equal(r.status, 'ready', JSON.stringify(r));
+  assert.equal(git(join(won.dir, 'repo', 'service'), 'rev-parse', 'HEAD'), sha);
+  assert.equal(git(join(won.dir, 'repo', 'service'), 'rev-parse', '--abbrev-ref', 'HEAD'), 'air/7');
+  const task = readFileSync(join(won.dir, 'AIR_TASK.md'), 'utf8');
+  assert.match(task, /- `repo\/service\/`: a draft against `main` of https:\/\/github.com\/o\/service.git, from the fork https:\/\/github.com\/carol\/service.git\n/);
+});
+
 test('a clone that fails fails the request before setup runs, naming the repo', async () => {
   const { gh, opts, dir } = await claimed(twoRepos('touch ran'), { env: gitEnv() });
   updateState(dir, { repos: [{ path: 'service', sha: bare.main }, { path: 'docs/guide', sha: 'f'.repeat(40) }] });

@@ -6,7 +6,7 @@ import { GhError, type OutFile, type Runner, type RunResult } from '../gh.ts';
 import type { FakeGitHub, FakeIssue } from './fake.ts';
 
 export interface FakeRelease { id: number; tag: string; assets: { id: number; name: string; data: Buffer; contentType: string }[] }
-export interface FakePull { repo: string; number: number; title: string; head: string; base: string; body: string; url: string }
+export interface FakePull { repo: string; number: number; title: string; head: string; base: string; body: string; url: string; draft?: boolean }
 
 export interface FakeGh {
   run: Runner;
@@ -68,6 +68,12 @@ export function fakeGh(gh: FakeGitHub): FakeGh {
         if (role === 'none') return fail(404, 'Not Found');
         return ok({ permission: role === 'maintain' ? 'write' : role === 'triage' ? 'read' : role, role_name: role });
       }
+      if ((m = /^repos\/([^/]+\/[^/]+)$/.exec(path)) && method === 'GET') {
+        const info = await gh.repoInfo(m[1]!);
+        if (!info) return fail(404, 'Not Found');
+        return ok({ full_name: info.fullName, fork: info.parent !== undefined, ...(info.parent ? { parent: { full_name: info.parent }, source: { full_name: info.source ?? info.parent } } : {}) });
+      }
+      if ((m = /^repos\/([^/]+\/[^/]+)\/forks$/.exec(path)) && method === 'POST') return ok({ full_name: await gh.createFork(m[1]!) });
       if ((m = /^repos\/([^/]+\/[^/]+)\/pulls$/.exec(path)) && method === 'POST') {
         const req = body as { head: string };
         if (f.pulls.some((p) => p.repo === m![1] && p.head === req.head)) return fail(422, 'Validation Failed');
@@ -88,8 +94,11 @@ export function fakeGh(gh: FakeGitHub): FakeGh {
         return ok({ number: pr.number, html_url: pr.url });
       }
       if ((m = /^repos\/([^/]+\/[^/]+)\/pulls\?state=open&head=([^&]+)$/.exec(path)) && method === 'GET') {
-        const [, branch] = decodeURIComponent(m[2]!).split(':');
-        return ok(f.pulls.filter((p) => p.repo === m![1] && p.head === branch).map((p) => ({ number: p.number, html_url: p.url })));
+        // As GitHub: `head` is `owner:branch`; a PR's own head is `branch` from its repo or `owner:branch` from a fork.
+        const owner = m[1]!.split('/')[0]!;
+        const full = (head: string) => (head.includes(':') ? head : `${owner}:${head}`);
+        const head = decodeURIComponent(m[2]!);
+        return ok(f.pulls.filter((p) => p.repo === m![1] && full(p.head) === head).map((p) => ({ number: p.number, html_url: p.url })));
       }
       if (!path.startsWith(base)) return fail(404, 'Not Found');
       const rest = path.slice(base.length);

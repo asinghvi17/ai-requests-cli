@@ -832,3 +832,41 @@ specifier's target is its path.
   `XDG_CONFIG_HOME` and `XDG_STATE_HOME` instead.
 - No migration code: files air read or wrote at the old places are moved by hand (docs/config.md, "Files in the
   wrong place").
+
+## 2026-11-30: `deliver: pr` from a fork (spec v0 §2, §6; 0.5.0)
+
+- `deliver: pr` pushed `air/<N>` to the target repo itself, so the requester and the server both needed write
+  there. Most real targets are upstream repos neither can push to, and the only way around was `deliver:
+  artifact` and a hand-made fork PR. A `repos` entry now takes `fork: <owner>`: the branch goes to
+  `<owner>/<name>` only, and the pull request is opened on the target from `<owner>:air/<N>`.
+- The shape is two keys on the `repos` entry, next to the `deliver: none` it already has, rather than a map
+  under the entry's `deliver` (which would make `deliver` either a string or a map) or request-level fields
+  (one request can mix a repo it pushes to and an upstream one). The fork's name is always the target's: a
+  fork renamed on GitHub is not supported, so there is one place a fork can be.
+- `draft` is per entry and defaults to `true` with `fork`, `false` without. A PR opened upstream by someone
+  else's agent should not ask the maintainers for review before the requester has read it; without `fork`
+  the PR is in the requester's own repo, and behaviour stays as it was. `draft` is the spec's first boolean:
+  §3 now lists it next to the integers, unquoted `true` or `false`.
+- Trust, revisited for the fork case. The rule that only accounts with write access to the requests repo are
+  trusted is unchanged. The write checks guard something else: that the server's credentials never push where
+  the requester couldn't. So they move from the target to where the push goes, the fork:
+  - the target needs nothing of anyone: a PR from a fork only reads it, and nothing is pushed there;
+  - the server needs push on the fork;
+  - the requester needs write on the fork, as before on the target, except when the fork is the server's own
+    account. A volunteer who serves offers their own fork, and the requester (trusted on the requests repo)
+    can't be expected to have access to it. What they can do there is bounded: only `air/<N>` and
+    `air/<N>-<k>` branches are pushed (lint holds a `resume` branch in a fork to that shape, since `resume`
+    is the one way a body names a branch to push to), and with `--force-with-lease` as before.
+- The fork must be a fork of the target, its `parent` or its `source` matching, checked through the API
+  before the claim and again before the first push, so `fork:` can't aim the server's credentials at an
+  unrelated repo of the same name.
+- A missing fork is created (`POST repos/{target}/forks`) only when `<owner>` is the server's own login, and
+  only at the first push, not at claim time: a server that loses the claim race creates nothing. GitHub names
+  the fork `<name>-1` when the account already has a `<name>`, and the server checks it got `<owner>/<name>`.
+  A missing fork under anyone else's account is a requester problem (a comment, no claim): a server running as
+  that account would create it, but there may be none.
+- The checkpoint (§11) pushes to the fork too, setup fetches a resumed checkpoint from there, and `air fetch`
+  clones a checkpoint branch from there. The final comment says `<fork>:<branch>` and marks drafts; the
+  `air-result` block is unchanged (`prs` already holds the URLs).
+- `repoInfo` and `createFork` went on `RequestsRepo` in `gh/issues.ts`, next to `permission` and `pullHead`,
+  its other calls on any repo of the host; the claim checks and delivery both have it.

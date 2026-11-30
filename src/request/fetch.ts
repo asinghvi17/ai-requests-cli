@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { tail } from './text.ts';
 import type { Trust } from './trust.ts';
 import { createGh, type RequestsRepo } from '../gh/index.ts';
-import type { Asset } from './frontmatter.ts';
+import { pushUrl, type Asset } from './frontmatter.ts';
 import { lint } from './lint.ts';
 import { textAboveResult } from './markers.ts';
 import { fetchContext, releaseDownload, type Download } from './context.ts';
@@ -148,8 +148,10 @@ export async function fetchResult(opts: FetchOptions): Promise<Fetched> {
         for (const b of r.resume.branches) {
           const entry = linted.request.repos.find((e) => e.path === b.repo);
           if (!entry) throw new FetchError(`#${n}'s body has no \`repos\` entry with path \`${b.repo}\` for the checkpoint branch ${b.branch}`);
-          log(`cloning ${entry.url} at ${b.sha} (branch ${b.branch}) into repo/${b.repo}`);
-          await clone(entry.url, b.sha, b.repo, b.branch);
+          // The checkpoint branch is where it was pushed: the entry's fork, or its url.
+          const url = pushUrl(entry);
+          log(`cloning ${url} at ${b.sha} (branch ${b.branch}) into repo/${b.repo}`);
+          await clone(url, b.sha, b.repo, b.branch);
         }
       }
       if (r.resume.out) await unzip(r.resume.out, 'out', 'checkpoint zip');

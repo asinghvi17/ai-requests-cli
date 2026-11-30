@@ -179,18 +179,20 @@ export interface CheckpointOptions {
   sha: string;
   /** The local branch to put it on. */
   branch: string;
+  /** The URL to fetch it from, when the checkpoint was pushed elsewhere (a fork); default `origin`. */
+  from?: string;
   log: string;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
 }
 
-/** Fetches checkpoint commit `sha` from `origin` and checks it out on local branch `branch` (spec §5 Resume). */
+/** Fetches checkpoint commit `sha` from `from` or `origin` and checks it out on local branch `branch` (spec §5 Resume). */
 export async function checkoutCheckpoint(opts: CheckpointOptions): Promise<void> {
   if (!isFullSha(opts.sha)) throw new GitError(`refusing checkpoint sha ${JSON.stringify(opts.sha)}`);
   checkRef(opts.branch);
   const env = gitEnv(opts.env);
   const run = async (args: string[]) => exec(['git', ...args], { cwd: opts.dir, env, log: opts.log, timeoutMs: opts.timeoutMs ?? SETUP_TIMEOUT_MS });
-  const fetch = await run(['fetch', '--quiet', '--no-tags', 'origin', opts.sha]);
+  const fetch = await run(['fetch', '--quiet', '--no-tags', ...(opts.from !== undefined ? ['--', opts.from] : ['origin']), opts.sha]);
   if (fetch.code !== 0) throw new GitError(`git could not fetch checkpoint commit ${opts.sha} (fetch ${describe(fetch)})`);
   const co = await run(['checkout', '--quiet', '-B', opts.branch, opts.sha, '--']);
   if (co.code !== 0) throw new GitError(`git could not check out checkpoint ${opts.sha} as ${opts.branch} (${describe(co)})`);
