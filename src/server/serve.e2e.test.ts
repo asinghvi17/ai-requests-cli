@@ -28,6 +28,7 @@ import { allWorkspaces, readState, updateState, type State } from './workspace-s
 import { claim, release } from './claim.ts';
 import { CANCEL_LABEL, LABELS, STATE_LABELS } from '../request/labels.ts';
 import { extractZip } from '../lib/zip.ts';
+import { CommandError } from '../lib/io.ts';
 import type { ServeContext } from './context.ts';
 import { taskMessage } from '../agents/harness.ts';
 import { COMMENT_LIMIT, TRUNCATED_LINE } from './deliver.ts';
@@ -1448,6 +1449,27 @@ describe('air serve end to end', { skip: hasTmux ? false : 'tmux not installed' 
     assert.ok(Date.now() - t0 >= 50 + 100, 'backoff doubles: 50 ms, then 100 ms');
     assert.deepEqual(down.logs.filter((l) => l.startsWith('--once: the poll failed')), [
       '--once: the poll failed; trying again in 0.05 s (attempt 2 of 3)', '--once: the poll failed; trying again in 0.1 s (attempt 3 of 3)']);
+  });
+
+  test('--once where gh refuses label create, assignees and comment delete: exits nonzero, logs each refused route, gives up for this run', async () => {
+    const w = world();
+    w.store.addIssue({ number: 46, body: body('comment smoke') });
+    w.fg.forbid = (a) => /^api repos\/o\/requests\/(labels --method POST|issues\/46\/assignees --method (POST|DELETE)|issues\/comments\/\d+ --method DELETE)/.test(a);
+    await assert.rejects(w.server.run({ once: true, onceWaitMs: 0 }), (e: unknown) =>
+      e instanceof CommandError && e.message === '--once: the air labels on o/requests could not be set up; the claim of #46 failed (the log has each error)');
+    const denied = 'Resource not accessible by integration (HTTP 403)';
+    const id = w.store.issues.get(46)!.comments.find((c) => c.body.includes('air-claim'))!.id;
+    for (const line of [
+      `labels: can't create the missing air labels on o/requests: ${denied} (gh api POST repos/o/requests/labels)`,
+      `#46: cleanup: can't delete the claim comment ${id}: ${denied} (gh api DELETE repos/o/requests/issues/comments/${id}); it remains on the issue, so a release marker withdraws it`,
+      `#46: cleanup: can't unassign bot: ${denied} (gh api DELETE repos/o/requests/issues/46/assignees)`,
+      `#46: claim failed: ${denied} (gh api POST repos/o/requests/issues/46/assignees); giving up on it for this run`,
+    ]) assert.ok(w.logs.includes(line), `${line}\n---\n${w.logs.join('\n')}`);
+    assert.ok(!w.logs.some((l) => /again in/.test(l)), w.logs.join('\n'));
+    // The claim comment stays, and the release marker after it ends the claim.
+    assert.equal(await holder(w, 46), undefined);
+    // Nothing claimable is not an error.
+    await world().server.run({ once: true, onceWaitMs: 0 });
   });
 
   test('serve creates every air label a fresh requests repo lacks, air:cancel included, once', async () => {

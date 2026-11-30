@@ -386,12 +386,45 @@ test('regression: a claim comment that was never posted leaves no workspace; one
 
 test('a claim that fails after posting and cannot be deleted is released instead', async () => {
   // Seen live: a gh that refused both the self-assign and the comment delete left the claim holding the issue.
+  // The smoke test's gh: assignees POST and DELETE and the comment DELETE are refused. Each cleanup failure is
+  // logged with its route; the claim's own error (the assign) is the one thrown.
   const { gh, opts } = setup();
-  gh.assign = async () => { throw new GhError('other', 'unsupported API write route/method'); };
-  gh.deleteComment = async () => { throw new GhError('other', 'unsupported API write route/method'); };
-  await assert.rejects(claim(opts), /unsupported/);
+  const refuse = (route: string) => async () => { throw new GhError('forbidden', 'Resource not accessible by integration (HTTP 403)', 403, route); };
+  gh.assign = refuse('POST repos/o/requests/issues/7/assignees');
+  gh.unassign = refuse('DELETE repos/o/requests/issues/7/assignees');
+  gh.deleteComment = refuse('DELETE repos/o/requests/issues/comments/1000');
+  const lines: string[] = [];
+  await assert.rejects(claim({ ...opts, log: (l) => lines.push(l) }), (e: unknown) => e instanceof GhError && e.route === 'POST repos/o/requests/issues/7/assignees');
+  assert.deepEqual(lines, [
+    "cleanup: can't delete the claim comment 1000: Resource not accessible by integration (HTTP 403) (gh api DELETE repos/o/requests/issues/comments/1000); it remains on the issue, so a release marker withdraws it",
+    "cleanup: can't unassign bot: Resource not accessible by integration (HTTP 403) (gh api DELETE repos/o/requests/issues/7/assignees)",
+  ]);
   assert.equal(gh.issues.get(7)!.comments.length, 2);
   assert.equal(currentClaim(await markedComments(await gh.comments(7), createTrust(gh))), undefined);
+  assert.deepEqual(findWorkspaces(opts.root, gh.repo, 7).map((w) => w.state.phase), ['released']);
+});
+
+test('a claim whose withdrawal fails too logs that the claim stays, and leaves it `claiming`', async () => {
+  const { gh, opts } = setup();
+  const refuse = async () => { throw new GhError('server', 'Server Error (HTTP 502)', 502); };
+  gh.assign = refuse;
+  gh.deleteComment = refuse;
+  const post = gh.comment.bind(gh);
+  gh.comment = async (n, body) => (body.includes('Withdrawn') ? refuse() : post(n, body));
+  const lines: string[] = [];
+  await assert.rejects(claim({ ...opts, log: (l) => lines.push(l) }), /502/);
+  assert.match(lines[0]!, /^cleanup: can't delete the claim comment \d+: Server Error \(HTTP 502\); it remains on the issue/);
+  assert.equal(lines[1], "cleanup: can't post the release marker either: Server Error (HTTP 502); the claim stays until air serve gives it back");
+  assert.deepEqual(findWorkspaces(opts.root, gh.repo, 7).map((w) => w.state.phase), ['claiming']);
+});
+
+test('a won claim whose label fails logs a release that fails too', async () => {
+  const { gh, opts } = setup();
+  gh.addLabels = async () => { throw new GhError('forbidden', 'Forbidden (HTTP 403)', 403, 'POST repos/o/requests/issues/7/labels'); };
+  gh.unassign = async () => { throw new GhError('forbidden', 'Forbidden (HTTP 403)', 403, 'DELETE repos/o/requests/issues/7/assignees'); };
+  const lines: string[] = [];
+  await assert.rejects(claim({ ...opts, log: (l) => lines.push(l) }), /Forbidden/);
+  assert.deepEqual(lines, ["cleanup: can't release the claim: Forbidden (HTTP 403) (gh api DELETE repos/o/requests/issues/7/assignees); the claim stays until air serve gives it back"]);
 });
 
 test('release refuses a same-named host whose claim this machine has no workspace for', async () => {

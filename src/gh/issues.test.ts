@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGh, GhError, type RunResult } from './gh.ts';
+import { createGh, GhError, ghFailure, type RunResult } from './gh.ts';
 import { requestsRepo } from './issues.ts';
 
 /** A gh runner answering by path; records argv and stdin. */
@@ -80,6 +80,37 @@ test('editBody PATCHes the issue; pullHead reads the head ref, sha and clone URL
   await assert.rejects(repo.pullHead('acme/gone', 8), /head repo is gone/);
   await assert.rejects(repo.pullHead('../x', 1), /bad repo/);
   assert.deepEqual(calls.slice(0, 2), ['api repos/o/r/issues/5 --method PATCH --input - {"body":"new body"}', 'api repos/acme/svc/pulls/7 --method GET']);
+});
+
+test('a refused call names its route (method and path, nothing else); ghFailure adds it to the message', async () => {
+  const denied = { code: 1, stdout: '{"message":"Resource not accessible by integration"}', stderr: 'gh: Resource not accessible by integration (HTTP 403)' };
+  const { repo } = fake({ 'repos/o/r/issues/5/assignees': denied, 'repos/o/r/issues/comments/9': denied, 'repos/o/r/issues/5': denied });
+  for (const [p, route] of [
+    [repo.assign(5, 'me'), 'POST repos/o/r/issues/5/assignees'],
+    [repo.unassign(5, 'me'), 'DELETE repos/o/r/issues/5/assignees'],
+    [repo.deleteComment(9), 'DELETE repos/o/r/issues/comments/9'],
+    [repo.issue(5), 'GET repos/o/r/issues/5'],
+  ] as const) {
+    const e = await p.then(() => undefined, (x: unknown) => x);
+    assert.ok(e instanceof GhError && e.kind === 'forbidden');
+    assert.equal(e.route, route);
+    assert.equal(ghFailure(e), `Resource not accessible by integration (HTTP 403) (gh api ${route})`);
+  }
+  assert.equal(ghFailure(new Error('plain')), 'plain');
+});
+
+test('viewerPermission reads the repo\'s own `permissions`; labelNames lists the labels', async () => {
+  const perms = (p: Record<string, boolean>) => fake({ 'repos/o/r': { stdout: JSON.stringify({ full_name: 'o/r', permissions: p }) } }).repo.viewerPermission();
+  const f = { admin: false, maintain: false, push: false, triage: false, pull: false };
+  assert.equal(await perms({ ...f, admin: true, maintain: true, push: true, triage: true, pull: true }), 'admin');
+  assert.equal(await perms({ ...f, maintain: true, push: true, triage: true, pull: true }), 'maintain');
+  assert.equal(await perms({ ...f, push: true, triage: true, pull: true }), 'write');
+  assert.equal(await perms({ ...f, triage: true, pull: true }), 'triage');
+  assert.equal(await perms({ ...f, pull: true }), 'read');
+  assert.equal(await perms(f), 'none');
+  const { repo, calls } = fake({ 'repos/o/r/labels?per_page=100': { stdout: JSON.stringify([[{ name: 'ai-request' }], [{ name: 'air:done' }]]) } });
+  assert.deepEqual(await repo.labelNames(), ['ai-request', 'air:done']);
+  assert.deepEqual(calls, ['api repos/o/r/labels?per_page=100 --paginate --slurp']);
 });
 
 test('ensureLabels creates only the missing labels; one created meanwhile (422) is not an error', async () => {

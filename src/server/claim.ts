@@ -5,7 +5,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { hostname } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { GhError, type Issue, type IssueComment, type RequestsRepo } from '../gh/index.ts';
+import { GhError, ghFailure, type Issue, type IssueComment, type RequestsRepo } from '../gh/index.ts';
 import {
   CANCEL_LABEL, code, countedMarkers, countedResults, createTrust, currentClaim, fenced, formatMarker, formatResult, HELD_LABELS,
   lint, markedComments, REQUEST_LABEL, SPEC_VERSION, STATE_LABELS,
@@ -55,6 +55,8 @@ export interface ClaimOptions {
   env?: NodeJS.ProcessEnv;
   /** How a `repos` entry is resolved to a commit (tests). */
   resolve?: RepoCheckOptions['resolve'];
+  /** Where a claim that fails part way logs what its best-effort cleanup could not undo. */
+  log?: (line: string) => void;
 }
 
 export type Refusal =
@@ -112,6 +114,7 @@ export async function claim(opts: ClaimOptions): Promise<ClaimResult> {
   const host = opts.host ?? defaultHost();
   const now = opts.now ?? (() => new Date());
   const trust = opts.trust ?? createTrust(gh);
+  const log = opts.log ?? (() => {});
   const refuse = (reason: Refusal, message: string): ClaimResult => ({ status: 'refused', reason, message });
 
   const issue = await gh.issue(n);
@@ -176,7 +179,7 @@ export async function claim(opts: ClaimOptions): Promise<ClaimResult> {
     version: 1, repo: gh.repo, issue: n, title: issue.title, author: issue.author, url: issue.url, host, nonce,
     repos, phase: 'claiming', createdAt: t, updatedAt: t,
   }, body);
-  const listed = repos.length === 0 ? '' : `\n\nRepos, checked out at:\n\n${repos.map((r) => `- ${code(r.path)}: \`${r.sha}\``).join('\n')}`;
+  const listed = repos.length === 0 ? '' : `\n\nIf this claim holds, it checks out these repos at:\n\n${repos.map((r) => `- ${code(r.path)}: \`${r.sha}\``).join('\n')}`;
   const marker = formatMarker({ kind: 'claim', version: SPEC_VERSION, host, nonce });
   let mine;
   try {
@@ -197,13 +200,23 @@ export async function claim(opts: ClaimOptions): Promise<ClaimResult> {
     holder = currentClaim(await markedComments(comments, trust));
   } catch (e) {
     // We never learned whether we hold it: withdraw the claim rather than leave one nobody acts on. If the
-    // comment can't be deleted, a release marker for it ends the claim just the same. If neither works, the
-    // workspace stays `claiming` and `air serve` gives the claim back later.
-    const withdrawn = await gh.deleteComment(mine.id).then(() => true, () =>
-      gh.comment(n, `Withdrawn by ${code(host)}: it could not complete the claim.\n\n${formatMarker({ kind: 'release', version: SPEC_VERSION, host, nonce })}\n${formatResult({ status: 'released', deliver: request.deliver, prs: [], host, nonce })}\n`)
-        .then(() => true, () => false));
+    // comment can't be deleted, it stays, and a release marker for it ends the claim just the same. If neither
+    // works, the workspace stays `claiming` and `air serve` gives the claim back later. Best effort: each
+    // cleanup failure is logged, and the claim's own error is the one thrown.
+    let withdrawn = true;
+    try {
+      await gh.deleteComment(mine.id);
+    } catch (d) {
+      log(`cleanup: can't delete the claim comment ${mine.id}: ${ghFailure(d)}; it remains on the issue, so a release marker withdraws it`);
+      try {
+        await gh.comment(n, `Withdrawn by ${code(host)}: it could not complete the claim.\n\n${formatMarker({ kind: 'release', version: SPEC_VERSION, host, nonce })}\n${formatResult({ status: 'released', deliver: request.deliver, prs: [], host, nonce })}\n`);
+      } catch (r) {
+        withdrawn = false;
+        log(`cleanup: can't post the release marker either: ${ghFailure(r)}; the claim stays until air serve gives it back`);
+      }
+    }
     if (withdrawn) updateState(dir, { phase: 'released' }, now());
-    await gh.unassign(n, viewer).catch(() => {});
+    await gh.unassign(n, viewer).catch((u) => log(`cleanup: can't unassign ${viewer}: ${ghFailure(u)}`));
     throw e;
   }
   if (!holder || holder.commentId !== mine.id || holder.nonce !== nonce || holder.host !== host) {
@@ -216,7 +229,7 @@ export async function claim(opts: ClaimOptions): Promise<ClaimResult> {
     await gh.addLabels(n, ['air:claimed']);
   } catch (e) {
     await giveUp(gh, n, viewer, trust, host, nonce, { message: `Released by ${code(host)}: it could not start work on this request.`, result: { status: 'released', deliver: request.deliver, prs: [], host, nonce } })
-      .then(() => updateState(dir, { phase: 'released' }, now()), () => {});
+      .then(() => updateState(dir, { phase: 'released' }, now()), (r) => log(`cleanup: can't release the claim: ${ghFailure(r)}; the claim stays until air serve gives it back`));
     throw e;
   }
   const state = updateState(dir, { phase: 'claimed' }, now());

@@ -7,7 +7,8 @@
 - `!` is a problem that doesn't stop air. Examples: Codex is missing but Claude Code is ready, or `air` on
   your PATH is a different copy.
 
-It exits 0 when no line fails, 1 otherwise. It writes nothing: no config, no folder trust, no usage cache.
+It exits 0 when no line fails, 1 otherwise. It writes nothing: no config, no folder trust, no usage cache,
+and nothing on GitHub (it only reads the repo and its labels).
 
 ## What it checks
 
@@ -19,6 +20,8 @@ It exits 0 when no line fails, 1 otherwise. It writes nothing: no config, no fol
 | git | `git --version` runs |
 | gh | `gh auth status` succeeds (installed and logged in) |
 | config | `~/.config/air/config.toml` exists, parses, and sets `repo` |
+| requests repo | the gh login has triage, write, maintain or admin access to `repo`, so `air serve` can label, assign and comment (read from the repo's `permissions`; checked when gh is logged in and the config is good) |
+| labels | every air label is on `repo`. Missing ones are a `!` with write access (`air serve` creates them when it starts), a `✗` with triage (it can't) |
 | workspace_root | it, or the folder air would create it in, is a writable directory |
 | claude, codex | the binary reports a version, and its launch args are unattended |
 | each login | Claude Code finished onboarding and trusts `workspace_root`; its subscription usage reads; config.toml has a `[subscriptions.NAME]` for it |

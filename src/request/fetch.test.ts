@@ -160,6 +160,14 @@ test('refusals: no result yet, a non-empty DIR, a PR on another host', async () 
   const full = tmp();
   mkdirSync(join(full, 'something'));
   await assert.rejects(fetchResult(opts(requestIssue({ results: [{ result: result() }] }), full)), /is not empty/);
+  // A released (or report-less failed) result has nothing to fetch: refused, and DIR is not created.
+  for (const status of ['released', 'failed'] as const) {
+    const { report: _, ...empty } = result({ status, deliver: 'comment' });
+    const none = join(tmp(), 'x');
+    await assert.rejects(fetchResult(opts(requestIssue({ results: [{ result: empty, release: true }] }), none)),
+      (e: unknown) => e instanceof FetchError && e.message === `#1's latest result (${status}) has nothing to fetch: no report, pull request, artifact or checkpoint`);
+    assert.ok(!existsSync(none));
+  }
   assert.throws(() => parsePullUrl('https://gitlab.com/a/b/pull/1', 'github.com'), /not on github\.com/);
   assert.throws(() => parsePullUrl('https://github.com/a/b/issues/1', 'github.com'), /not a pull request URL/);
   assert.deepEqual(parsePullUrl('https://GitHub.com/a/b/pull/12', 'github.com'), { repo: 'a/b', number: 12 });

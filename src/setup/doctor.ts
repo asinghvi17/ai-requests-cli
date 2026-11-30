@@ -32,7 +32,22 @@ export interface DoctorDeps {
   subscriptions: () => SubscriptionConfig[];
   preflight: (config: Config, logins: Login[], os: Os) => AgentCheck[];
   usage: (sub: Exclude<SubscriptionConfig, { harness: 'manual' }>) => Promise<Reading>;
+  /** What the gh login may do on the requests repo, read without writing: its role, and the air labels it lacks. */
+  access: (repo: string) => Promise<RepoAccess>;
 }
+
+export interface RepoAccess {
+  login: string;
+  /** The login's role on the repo: admin, maintain, write, triage, read or none. */
+  role: string;
+  /** The air labels the repo does not have. */
+  missingLabels: string[];
+}
+
+/** Roles that may label, assign and comment: what `air serve` does on a request. */
+const PROTOCOL_ROLES = ['admin', 'maintain', 'write', 'triage'];
+/** Roles that may also create labels. */
+const LABEL_ROLES = ['admin', 'maintain', 'write'];
 
 const PLATFORMS: Record<string, string> = { darwin: 'macOS', linux: 'Linux' };
 
@@ -87,6 +102,7 @@ export async function doctor(d: DoctorDeps): Promise<Line[]> {
   else if (c.state === 'invalid') fail(`config: ${c.error}`, `fix that in ${path} (docs/config.md)`);
   else fail(`config: ${path} names no requests repo`, `add repo = "OWNER/NAME" at the top of ${path}`);
   const config = 'config' in c ? c.config : parseConfig('', home);
+  if (gh === 'ok' && c.state === 'ok' && c.config.repo) lines.push(...(await accessLines(d, c.config.repo)));
 
   const root = config.workspace_root;
   const rootProblem = workspaceRootProblem(root, path);
@@ -94,6 +110,29 @@ export async function doctor(d: DoctorDeps): Promise<Line[]> {
   else ok(`workspace_root: ${root}${existsSync(root) ? '' : ' (air creates it)'}`);
 
   lines.push(...(await agentLines(d, config, c.state === 'ok' || c.state === 'no-repo', path, os)));
+  return lines;
+}
+
+/**
+ * Whether the gh login can do `air serve`'s writes on the requests repo (labels, assignees, comments), and
+ * whether the air labels are there: from its role and the label list, so doctor writes nothing.
+ */
+async function accessLines(d: DoctorDeps, repo: string): Promise<Line[]> {
+  let a: RepoAccess;
+  try {
+    a = await d.access(repo);
+  } catch (e) {
+    return [{ mark: 'fail', what: `requests repo: can't read ${repo}: ${(e as Error).message}`, fix: `check that repo in the config names a repo the gh login can see (\`gh repo view ${repo}\`)` }];
+  }
+  const ask = `ask an admin of ${repo} to give ${a.login} write access (Settings > Collaborators), or serve from an account that has it`;
+  if (!PROTOCOL_ROLES.includes(a.role)) {
+    return [{ mark: 'fail', what: `requests repo: ${a.login} has ${a.role} access to ${repo}; air serve needs triage or write to label, assign and comment on requests`, fix: ask }];
+  }
+  const lines: Line[] = [{ mark: 'ok', what: `requests repo: ${a.login} has ${a.role} access to ${repo}` }];
+  const missing = a.missingLabels.join(', ');
+  if (!a.missingLabels.length) lines.push({ mark: 'ok', what: `labels: every air label is on ${repo}` });
+  else if (LABEL_ROLES.includes(a.role)) lines.push({ mark: 'warn', what: `labels: ${repo} lacks ${missing}`, fix: 'air serve creates them when it starts' });
+  else lines.push({ mark: 'fail', what: `labels: ${repo} lacks ${missing}, and ${a.login}'s triage access can't create labels`, fix: `${ask}; or have someone with write access run \`air serve\` once, which creates them` });
   return lines;
 }
 

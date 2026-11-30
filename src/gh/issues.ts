@@ -58,6 +58,8 @@ export interface RequestsRepo {
   addLabels(n: number, labels: string[]): Promise<void>;
   /** Removing a label the issue doesn't carry is not an error. */
   removeLabel(n: number, label: string): Promise<void>;
+  /** The names of the repo's labels. */
+  labelNames(): Promise<string[]>;
   /** Creates each of `labels` the repo lacks (one created meanwhile is not an error); returns the names it created. */
   ensureLabels(labels: readonly LabelSpec[]): Promise<string[]>;
   assign(n: number, login: string): Promise<void>;
@@ -68,6 +70,11 @@ export interface RequestsRepo {
    * else's it is unknown and throws.
    */
   permission(repo: string, login: string): Promise<Permission>;
+  /**
+   * The caller's own role on the requests repo, from the repo's `permissions` (a read any role may make, unlike
+   * `permission`, which needs push access).
+   */
+  viewerPermission(): Promise<Permission>;
   /** The head of pull request `n` of any repo (`owner/name`) on the same host. */
   pullHead(repo: string, n: number): Promise<PullHead>;
   /** Any repo (`owner/name`) on the same host, with what it is a fork of; undefined when GitHub has none. */
@@ -156,8 +163,11 @@ export function requestsRepo(repo: string, gh: Gh = createGh()): RequestsRepo {
         if (!(e instanceof GhError && e.kind === 'not_found')) throw e;
       }
     },
+    async labelNames() {
+      return (await gh.paginate<{ name: string }>(`${base}/labels?per_page=100`)).map((l) => l.name);
+    },
     async ensureLabels(labels) {
-      const have = new Set((await gh.paginate<{ name: string }>(`${base}/labels?per_page=100`)).map((l) => l.name.toLowerCase()));
+      const have = new Set((await self.labelNames()).map((l) => l.toLowerCase()));
       const created: string[] = [];
       for (const l of labels) {
         if (have.has(l.name.toLowerCase())) continue;
@@ -194,6 +204,11 @@ export function requestsRepo(repo: string, gh: Gh = createGh()): RequestsRepo {
       // `permission` folds maintain into write and triage into read; `role_name` keeps them.
       const role = ROLES.find((p) => p === r.role_name) ?? ROLES.find((p) => p === r.permission);
       return role ?? 'none';
+    },
+    async viewerPermission() {
+      const r = await gh.api<{ permissions?: Partial<Record<'admin' | 'maintain' | 'push' | 'triage' | 'pull', boolean>> }>(base);
+      const p = r.permissions ?? {};
+      return p.admin ? 'admin' : p.maintain ? 'maintain' : p.push ? 'write' : p.triage ? 'triage' : p.pull ? 'read' : 'none';
     },
     async pullHead(target, n) {
       checkRepo(target);

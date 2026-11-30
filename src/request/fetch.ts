@@ -65,6 +65,10 @@ export async function fetchResult(opts: FetchOptions): Promise<Fetched> {
   const latest = status.latest;
   if (!latest) throw new FetchError(`#${n} has no result yet`);
   const r = latest.result;
+  const checkpoint = r.status === 'partial' && r.resume !== undefined && (r.resume.branches.length > 0 || r.resume.out !== undefined);
+  if (r.report === undefined && !r.prs.length && !r.artifact && !checkpoint) {
+    throw new FetchError(`#${n}'s latest result (${r.status}) has nothing to fetch: no report, pull request, artifact or checkpoint`);
+  }
   if (!latest.current) log(`note: this result is not current; a later claim of #${n} has started since`);
 
   let entries: string[] = [];

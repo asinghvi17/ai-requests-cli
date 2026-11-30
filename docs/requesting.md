@@ -109,7 +109,8 @@ after it closes, or until `--expires YYYY-MM-DD`. `air serve` deletes expired zi
 - `artifact/`: the artifact zip, unpacked.
 - `out/`: a checkpoint's files.
 
-Zips are checked against their size and SHA-256 before they are extracted.
+Zips are checked against their size and SHA-256 before they are extracted. A result with none of these
+(a released request, say) has nothing to fetch: `air fetch` says so and exits 1, and creates no folder.
 
 ## Cancel and retry
 

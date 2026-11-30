@@ -13,7 +13,7 @@ export async function fetchCommand(inv: Invocation): Promise<number> {
   const dir = inv.positionals[1] ?? `air-${t.issue}`;
   try {
     const r = await fetchResult({ gh: t.gh, issue: t.issue, dir, ...fetchDeps, log: (s) => inv.io.err(`air fetch: ${s}\n`) });
-    inv.io.out(`fetched the ${r.latest.result.status} result of ${t.gh.repo}#${t.issue} into ${dir}${r.written.length ? `: ${r.written.join(', ')}` : ' (it has no report, branches or files)'}\n`);
+    inv.io.out(`fetched the ${r.latest.result.status} result of ${t.gh.repo}#${t.issue} into ${dir}: ${r.written.join(', ')}\n`);
     return 0;
   } catch (e) {
     if (!(e instanceof FetchError)) throw e;
