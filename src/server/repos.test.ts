@@ -132,3 +132,72 @@ test("a server whose account can't push to a repo to deliver to leaves the reque
   assert.deepEqual(blind.comments(), []);
   assert.ok(!blind.gh.log.includes('permission o/service alice'));
 });
+
+// With `fork`, the target needs nothing of anyone: the checks are on the fork.
+const FORKED = (owner: string) => ['deliver: pr', 'repos:', `  - url: ${SERVICE}`, '    ref: main', `    fork: ${owner}`];
+
+test('fork exists: claimed with the checks on the fork, none on the target', async () => {
+  const { gh, opts } = world(body(FORKED('alice')), [['alice/service', 'bot', 'write'], ['alice/service', 'alice', 'admin']]);
+  gh.addRepo('alice/service', 'o/service');
+  const r = await claim(opts);
+  assert.equal(r.status, 'won', JSON.stringify(r));
+  assert.ok(gh.log.includes('repoInfo alice/service'));
+  assert.ok(gh.log.includes('permission alice/service bot') && gh.log.includes('permission alice/service alice'));
+  assert.ok(!gh.log.some((l) => l.startsWith('permission o/service')));
+  // A fork of a fork of the target counts too: its source is the target.
+  const deep = world(body(FORKED('alice')), [['alice/service', 'bot', 'write'], ['alice/service', 'alice', 'admin']]);
+  deep.gh.addRepo('alice/service', 'carol/service', 'o/service');
+  assert.equal((await claim(deep.opts)).status, 'won');
+});
+
+test("fork exists: the author needs write on someone else's fork, not on the server's own", async () => {
+  const { gh, opts, comments } = world(body(FORKED('carol')), [['carol/service', 'bot', 'write'], ['carol/service', 'alice', 'read']]);
+  gh.addRepo('carol/service', 'o/service');
+  const r = await claim(opts);
+  assert.equal(r.status === 'refused' && r.reason, 'repos');
+  assert.match(comments()[0]!, /@alice has read access to carol\/service; `deliver: pr` needs write or admin there/);
+  // The server's own fork: alice has no access to it, and needs none.
+  const own = world(body(FORKED('bot')), [['bot/service', 'bot', 'admin']]);
+  own.gh.addRepo('bot/service', 'o/service');
+  assert.equal((await claim(own.opts)).status, 'won');
+  assert.ok(!own.gh.log.includes('permission bot/service alice'));
+});
+
+test("fork exists but the server can't push to it: left alone, without a comment", async () => {
+  const { gh, opts, comments } = world(body(FORKED('carol')), [['carol/service', 'alice', 'admin']]);
+  gh.addRepo('carol/service', 'o/service');
+  const r = await claim(opts);
+  assert.equal(r.status === 'refused' && r.reason, 'cannot-push');
+  assert.match(r.status === 'refused' ? r.message : '', /this server's account \(bot\) can't push to carol\/service/);
+  assert.deepEqual(comments(), []);
+});
+
+test("fork missing and the server's own: claimed, to be created when it first pushes", async () => {
+  const { gh, opts } = world(body(FORKED('Bot')), []);
+  const r = await claim(opts);
+  assert.equal(r.status, 'won', JSON.stringify(r));
+  // Nothing created yet, and no permission asked of anyone.
+  assert.ok(!gh.log.some((l) => l.startsWith('createFork') || l.startsWith('permission')));
+});
+
+test('fork missing under someone else: refused with a comment saying so', async () => {
+  const { gh, opts, comments } = world(body(FORKED('carol')), []);
+  const r = await claim(opts);
+  assert.equal(r.status === 'refused' && r.reason, 'repos');
+  assert.match(comments()[0]!, /`repos\[0\]` \(`service`\): the fork carol\/service doesn't exist, and air creates a missing fork only for a server running as carol; fork o\/service to carol first/);
+  assert.ok(!gh.log.some((l) => l.startsWith('createFork')));
+});
+
+test('a repo that is not a fork of the target: refused with a comment', async () => {
+  const { gh, opts, comments } = world(body(FORKED('carol')), [['carol/service', 'bot', 'write'], ['carol/service', 'alice', 'write']]);
+  gh.addRepo('carol/service');
+  let r = await claim(opts);
+  assert.equal(r.status === 'refused' && r.reason, 'repos');
+  assert.match(comments()[0]!, /`repos\[0\]` \(`service`\): carol\/service is not a fork of o\/service, so `fork: carol` can't deliver there/);
+  // A fork of another repo, the server's own included, is no better.
+  const own = world(body(FORKED('bot')), []);
+  own.gh.addRepo('bot/service', 'elsewhere/service');
+  r = await claim(own.opts);
+  assert.equal(r.status === 'refused' && r.reason, 'repos');
+  assert.match(own.comments()[0]!, /bot\/service is not a fork of o\/service \(it is a fork of elsewhere\/service\)/);
+});

@@ -1,7 +1,7 @@
 // AIR_TASK.md: the full prompt the agent reads (spec/v0.md §5). A header air writes, describing the
 // workspace and how the result comes back, then the request's sections exactly as the requester wrote them.
 import { DONE_FILE, PROGRESS_FILE } from '../agents/index.ts';
-import { parseFrontMatter, type RepoEntry, type Request } from '../request/index.ts';
+import { isDraft, parseFrontMatter, pushUrl, type RepoEntry, type Request } from '../request/index.ts';
 import type { State } from './workspace-state.ts';
 
 /** The request body after its front matter. */
@@ -19,7 +19,7 @@ const DELIVERY: Record<Request['deliver'], (r: Request) => string> = {
     return [
       'Deliver pull requests. air opens one for each of these repos in which you commit work:',
       '',
-      ...targets.map((r) => `- \`repo/${r.path}/\`: against \`${r.ref}\` of ${r.url}`),
+      ...targets.map((r) => `- \`repo/${r.path}/\`: ${isDraft(r) ? 'a draft ' : ''}against \`${r.ref}\` of ${r.url}${r.fork !== undefined ? `, from the fork ${pushUrl(r)}` : ''}`),
       '',
       'In each repo you change, commit your work on a new branch. Uncommitted changes are not delivered, and a repo with ' +
       'no commits beyond the commit it was checked out at gets no PR; if no repo has any, the request fails. ' +

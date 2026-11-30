@@ -1,6 +1,6 @@
 // In-memory RequestsRepo for tests: one repo's issues, comments, labels, assignees and permissions.
 import { GhError } from '../gh.ts';
-import type { Issue, IssueComment, Permission, PullHead, RequestsRepo } from '../issues.ts';
+import type { Issue, IssueComment, Permission, PullHead, RepoInfo, RequestsRepo } from '../issues.ts';
 
 export interface FakeIssue extends Issue {
   assignees: string[];
@@ -17,6 +17,10 @@ export interface FakeGitHub extends RequestsRepo {
   permissions: Map<string, Map<string, Permission>>;
   /** `owner/name#n` -> head, for `pullHead`. */
   pulls: Map<string, PullHead>;
+  /** `owner/name` (lower case) -> the repo, for `repoInfo`; `createFork` adds to it. The requests repo is always there. */
+  repos: Map<string, RepoInfo>;
+  /** Records a repo, a fork of `parent` (and of `source`, default `parent`) if given. */
+  addRepo(fullName: string, parent?: string, source?: string): void;
   /** The repo's labels. Adding a label to an issue creates it, as GitHub does. */
   labels: Set<string>;
   /** Every call, as `method arg...`, for asserting on order. */
@@ -36,6 +40,7 @@ interface Store {
   issues: Map<number, FakeIssue>;
   permissions: Map<string, Map<string, Permission>>;
   pulls: Map<string, PullHead>;
+  repos: Map<string, RepoInfo>;
   labels: Set<string>;
   log: string[];
 }
@@ -43,7 +48,10 @@ interface Store {
 export function fakeGitHub(opts: { repo?: string; viewer?: string; viewerAssociation?: string } = {}, store?: Store): FakeGitHub {
   const repo = opts.repo ?? 'o/requests';
   const me = opts.viewer ?? 'bot';
-  const st: Store = store ?? { nextId: 1000, issues: new Map(), permissions: new Map(), pulls: new Map(), labels: new Set(['ai-request']), log: [] };
+  const st: Store = store ?? {
+    nextId: 1000, issues: new Map(), permissions: new Map(), pulls: new Map(), repos: new Map([[repo.toLowerCase(), { fullName: repo }]]),
+    labels: new Set(['ai-request']), log: [],
+  };
   const clock = () => new Date(Date.UTC(2026, 10, 7, 12, 0, 0) + st.nextId * 1000).toISOString();
   const { issues, permissions, pulls } = st;
   const log = { push: (s: string) => st.log.push(me === 'bot' ? s : `${me}: ${s}`) };
@@ -62,7 +70,10 @@ export function fakeGitHub(opts: { repo?: string; viewer?: string; viewerAssocia
     if (!['admin', 'maintain', 'write', 'triage'].includes(role(repo, me))) throw forbidden();
   };
   const gh: FakeGitHub = {
-    repo, issues, permissions, pulls, labels: st.labels, log: st.log,
+    repo, issues, permissions, pulls, repos: st.repos, labels: st.labels, log: st.log,
+    addRepo(fullName, parent, source) {
+      st.repos.set(fullName.toLowerCase(), { fullName, ...(parent ? { parent, source: source ?? parent } : {}) });
+    },
     as(viewer, association) {
       return fakeGitHub({ repo, viewer, viewerAssociation: association ?? 'OWNER' }, st);
     },
@@ -165,6 +176,27 @@ export function fakeGitHub(opts: { repo?: string; viewer?: string; viewerAssocia
       const p = pulls.get(`${r}#${n}`);
       if (!p) throw new GhError('not_found', 'Not Found (HTTP 404)', 404);
       return { ...p };
+    },
+    async repoInfo(r) {
+      log.push(`repoInfo ${r}`);
+      const info = st.repos.get(r.toLowerCase());
+      return info && { ...info };
+    },
+    async createFork(r) {
+      log.push(`createFork ${r}`);
+      const parent = st.repos.get(r.toLowerCase());
+      if (!parent) throw new GhError('not_found', 'Not Found (HTTP 404)', 404);
+      // As GitHub: an existing fork of the same network is returned; another repo in the way gets a `-1` name.
+      const name = r.split('/')[1]!;
+      let fullName = `${me}/${name}`;
+      for (let k = 1; st.repos.has(fullName.toLowerCase()); k++) {
+        const there = st.repos.get(fullName.toLowerCase())!;
+        if ((there.source ?? there.parent) === (parent.source ?? parent.fullName)) return there.fullName;
+        fullName = `${me}/${name}-${k}`;
+      }
+      gh.addRepo(fullName, parent.fullName, parent.source ?? parent.fullName);
+      gh.setPermission(fullName, me, 'admin');
+      return fullName;
     },
   };
   return gh;

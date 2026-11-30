@@ -16,6 +16,8 @@ deliver: comment  # comment | pr (needs repos) | artifact (files left in $AIR_OU
 #     # pr: 123           # the head of pull request 123
 #     # path: repo        # folder under repo/; default: the repo's name
 #     # deliver: none     # read-only: never pushed
+#     # fork: alice       # deliver: pr from alice's fork instead (no write access needed here)
+#     # draft: true       # open the PR as a draft; default true with fork, false without
 # context:                # zip of inputs, uploaded to this repo's air-context release
 #   url: https://github.com/org/requests/releases/download/air-context/inputs.zip
 #   sha256: <output of sha256sum inputs.zip>

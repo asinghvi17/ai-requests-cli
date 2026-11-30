@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { createGh, type RequestsRepo } from '../gh/index.ts';
 import { defaultHost, release } from './claim.ts';
 import {
-  CANCEL_LABEL, code, createTrust, currentClaim, fenced, fetchContext, lint, markedComments, releaseDownload, tail,
+  CANCEL_LABEL, code, createTrust, currentClaim, fenced, fetchContext, lint, markedComments, pushUrl, releaseDownload, tail,
   type Download, type Request, type Trust,
 } from '../request/index.ts';
 import { childEnv } from './workspace-env.ts';
@@ -116,8 +116,11 @@ export async function setup(opts: SetupOptions): Promise<SetupResult> {
     for (const b of request.resume?.branches ?? []) {
       step = `the checkpoint checkout of ${code(b.repo)}`;
       note(`checking out checkpoint ${b.sha} as ${b.branch} in repo/${b.repo}`);
+      // A checkpoint in a fork is fetched from the fork, where it was pushed.
+      const entry = request.repos.find((r) => r.path === b.repo);
+      const from = entry?.fork !== undefined ? { from: pushUrl(entry) } : {};
       try {
-        await checkoutCheckpoint({ dir: join(dir, 'repo', b.repo), sha: b.sha, branch: b.branch, log, env: opts.env ?? process.env, timeoutMs });
+        await checkoutCheckpoint({ dir: join(dir, 'repo', b.repo), sha: b.sha, branch: b.branch, ...from, log, env: opts.env ?? process.env, timeoutMs });
       } catch (e) {
         throw new StepError(e instanceof Error ? e.message : String(e));
       }

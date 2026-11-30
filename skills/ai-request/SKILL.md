@@ -37,10 +37,14 @@ If there's none, ask for it and pass `--repo OWNER/NAME` to every `air` command 
   ($10) for a feature across a few files, `L` ($30) for a multi-repo change or a deep investigation, and
   `XL` ($100) for a long migration. Estimate on the high side, because a job that costs more than twice
   its effort's dollars is stopped early as `partial`.
-- **deliver**: `pr` when the result is code changes to repos the user can push to. Each repo without
-  `deliver: none` must use a branch `ref`, and each one gets its own PR. `artifact` when the result is
-  files, such as data, a report with figures, or a patch for a repo the user can't push to. Those go in
-  `$AIR_OUT` and come back as a zip. Use `comment` only for a short text answer.
+- **deliver**: `pr` when the result is code changes. Each repo without `deliver: none` must use a branch
+  `ref`, and each one gets its own PR. For a repo the user can push to, the branch goes there. For one
+  they can't, such as an upstream open-source repo, add `fork: <owner>` to its entry: the branch goes to
+  `<owner>/<name>`, a fork of it, and a draft PR is opened upstream from there (`draft: false` for a ready
+  one). The user needs write access to that fork, and so does the volunteer, unless `<owner>` is the
+  volunteer's own account. Ask the user whose fork to use; the usual answer is their own. `artifact` when
+  the result is files, such as data or a report with figures. Those go in `$AIR_OUT` and come back as a
+  zip. Use `comment` only for a short text answer.
 - `model` (`small`/`medium`/`large`): the least model tier, default `medium`. Effort doesn't set it: use
   `small` for a lookup or a mechanical change a Haiku-class model can do, `large` for hard reasoning.
 - `harness`, `timeout` (default `4h`) and `deadline`, when the task needs them.

@@ -23,9 +23,12 @@ export interface ServeGitHub {
   release(tag: string): Promise<Release>;
   /** Uploads `file` as asset `name` (replacing an asset of that name); resolves to its id and download URL. */
   uploadAsset(release: Release, name: string, file: string, contentType: string): Promise<{ id: number; url: string }>;
-  /** Opens a pull request on `repo` (OWNER/NAME); resolves to its URL. */
-  createPull(repo: string, pr: { title: string; head: string; base: string; body: string }): Promise<string>;
-  /** The URL of the open PR on `repo` from its branch `head`, if any. */
+  /**
+   * Opens a pull request on `repo` (OWNER/NAME) from `head`, a branch of `repo` or `owner:branch` of a fork;
+   * resolves to its URL.
+   */
+  createPull(repo: string, pr: { title: string; head: string; base: string; body: string; draft?: boolean }): Promise<string>;
+  /** The URL of the open PR on `repo` from `head` (as for `createPull`), if any. */
   findPull(repo: string, head: string): Promise<string | undefined>;
   /** Replaces the body of pull request `number` on `repo`. */
   updatePull(repo: string, number: number, body: string): Promise<void>;
@@ -90,8 +93,8 @@ export function serveGitHub(repo: string, gh: Gh): ServeGitHub {
     },
     async findPull(target, head) {
       checkRepo(target);
-      const owner = target.split('/')[0]!;
-      const list = await gh.api<{ html_url: string }[]>(`repos/${target}/pulls?state=open&head=${encodeURIComponent(`${owner}:${head}`)}`);
+      const qualified = head.includes(':') ? head : `${target.split('/')[0]!}:${head}`;
+      const list = await gh.api<{ html_url: string }[]>(`repos/${target}/pulls?state=open&head=${encodeURIComponent(qualified)}`);
       return list[0]?.html_url;
     },
     async updatePull(target, number, body) {
