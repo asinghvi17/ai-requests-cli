@@ -43,7 +43,7 @@ test('every repo resolves to a commit before the claim, which lists them; state.
   assert.deepEqual(r.state.repos, [{ path: 'service', sha: service.main }, { path: 'docs/guide', sha: guide.dangling }]);
   assert.deepEqual(readState(r.dir).repos, r.state.repos);
   assert.equal(comments().length, 1);
-  assert.match(comments()[0]!, new RegExp(`Repos, checked out at:\n\n- \`service\`: \`${service.main}\`\n- \`docs/guide\`: \`${guide.dangling}\``));
+  assert.match(comments()[0]!, new RegExp(`If this claim holds, it checks out these repos at:\n\n- \`service\`: \`${service.main}\`\n- \`docs/guide\`: \`${guide.dangling}\``));
   assert.deepEqual(parseMarkers(comments()[0]!).map((m) => m.kind), ['claim']);
   // The read-only repo needs no permission check.
   assert.ok(!gh.log.some((l) => l.startsWith('permission o/guide')));

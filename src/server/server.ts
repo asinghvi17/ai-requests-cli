@@ -5,6 +5,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { ghFailure } from '../gh/index.ts';
+import { CommandError } from '../lib/index.ts';
 import { backOff, claim, claimable, deadlineTime, release } from './claim.ts';
 import { code, currentClaim, fenced, LABELS, lint, markedComments, sweep } from '../request/index.ts';
 import { canTakeMore, choose, EFFORT_USD, primaryWindow, windowSize, type Effort, type MatchConfig, type Short } from './match.ts';
@@ -154,6 +156,8 @@ export function createServer(ctx: ServeContext, opts: ServerOptions = {}) {
   const claimFailed = new Map<number, { hash: string; until: number }>();
   /** Issue -> why its last claim was refused, for refusals checked again every tick (logged once per reason). */
   const refused = new Map<number, string>();
+  /** In a `--once` run: what failed (the labels, a claim attempt), so the run ends nonzero; undefined otherwise. */
+  let onceFailures: string[] | undefined;
   let adopting = true;
   /**
    * Workspaces left `claiming` or `setting-up` by a claim or setup that died (a restart, or a release that
@@ -574,12 +578,15 @@ export function createServer(ctx: ServeContext, opts: ServerOptions = {}) {
       try {
         r = await claim({
           gh: ctx.gh, issue: n, root: ctx.root, host: ctx.host, trust: ctx.trust, now: ctx.now, ghHost: ctx.ghHost, env: ctx.env,
-          ...(ctx.claimWaitMs !== undefined ? { waitMs: ctx.claimWaitMs } : {}),
+          log: (line) => ctx.log(`#${n}: ${line}`), ...(ctx.claimWaitMs !== undefined ? { waitMs: ctx.claimWaitMs } : {}),
         });
       } catch (e) {
         // claim() withdrew its claim. Trying again every tick would post (and withdraw) a claim every tick.
         claimFailed.set(n, { hash, until: ctx.now().getTime() + CLAIM_RETRY_MS });
-        ctx.log(`#${n}: claim failed: ${err(e)}; trying it again in ${CLAIM_RETRY_MS / 60_000} min`);
+        if (onceFailures) {
+          onceFailures.push(`the claim of #${n} failed`);
+          ctx.log(`#${n}: claim failed: ${ghFailure(e)}; giving up on it for this run`);
+        } else ctx.log(`#${n}: claim failed: ${ghFailure(e)}; trying it again in ${CLAIM_RETRY_MS / 60_000} min`);
         continue;
       }
       claimFailed.delete(n);
@@ -737,7 +744,9 @@ export function createServer(ctx: ServeContext, opts: ServerOptions = {}) {
    * Runs ticks until `signal` aborts. With `once`, runs one full tick, then only watches (every `watchMs`)
    * until no job needs it any more. A `once` poll that finds no candidates polls again every `oncePollMs`
    * for up to `onceWaitMs` (list lag, ONCE_WAIT_MS). A `once` poll that fails is tried `oncePollTries` times in
-   * all, `onceRetryMs` apart and doubling; then the run fails. Its tmux status-bar notice goes with it.
+   * all, `onceRetryMs` apart and doubling; then the run fails. A `once` run whose labels could not be set up
+   * or whose claim attempt threw fails too (CommandError), after its jobs are done; finding nothing to claim
+   * is not a failure. Its tmux status-bar notice goes with it.
    */
   async function run(o: RunOptions = {}): Promise<void> {
     try {
@@ -759,11 +768,13 @@ export function createServer(ctx: ServeContext, opts: ServerOptions = {}) {
     const tickMs = () => o.tickMs ?? ctx.config.tick_seconds * 1000;
     ctx.log(`air serve on ${ctx.host}: ${repo}, ${opts.manual ? 'manual' : 'auto'} start, max ${ctx.config.max_jobs} job(s), tick ${tickMs() / 1000} s`);
     // Every air label exists from the start, `air:cancel` included, so a requester can always add one.
+    onceFailures = o.once ? [] : undefined;
     try {
       const created = await ctx.gh.ensureLabels(LABELS);
       if (created.length) ctx.log(`created labels ${created.join(', ')} on ${repo}`);
     } catch (e) {
-      ctx.log(`labels: can't create the missing air labels on ${repo}: ${err(e)}`);
+      ctx.log(`labels: can't create the missing air labels on ${repo}: ${ghFailure(e)}`);
+      onceFailures?.push(`the air labels on ${repo} could not be set up`);
     }
     // `--once`: one tick whose poll is retried with backoff (ONCE_POLL_TRIES) when it fails.
     const onceTick = async () => {
@@ -773,7 +784,7 @@ export function createServer(ctx: ServeContext, opts: ServerOptions = {}) {
         if (r !== POLL_FAILED || o.signal?.aborted) return r;
         if (attempt >= tries) {
           await idle();
-          throw new Error(`--once: polling ${repo} for requests failed ${tries} times; giving up (the log has each error)`);
+          throw new CommandError(`--once: polling ${repo} for requests failed ${tries} times; giving up (the log has each error)`);
         }
         const ms = (o.onceRetryMs ?? ONCE_RETRY_MS) * 2 ** (attempt - 1);
         ctx.log(`--once: the poll failed; trying again in ${ms / 1000} s (attempt ${attempt + 1} of ${tries})`);
@@ -803,6 +814,7 @@ export function createServer(ctx: ServeContext, opts: ServerOptions = {}) {
         await tick({ poll: false });
       }
       await idle();
+      if (onceFailures?.length) throw new CommandError(`--once: ${onceFailures.join('; ')} (the log has each error)`);
       return;
     }
     // Housekeeping only for a long-running server: a `--once` run never sweeps.

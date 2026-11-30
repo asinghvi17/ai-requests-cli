@@ -6,8 +6,12 @@ import { join } from 'node:path';
 import { detectOs, installHint, type Os, type Tool } from '../setup/hints.ts';
 import type { AgentCheck } from '../setup/preflight.ts';
 import { doctor } from '../setup/doctor.ts';
-import { doctorDeps, formatDoctor } from './doctor.ts';
+import { doctorDeps, formatDoctor, repoAccess } from './doctor.ts';
 import { main } from './main.ts';
+import { createGh, requestsRepo, type Permission } from '../gh/index.ts';
+import { fakeGitHub } from '../gh/testing/fake.ts';
+import { fakeGh } from '../gh/testing/fake-gh.ts';
+import { LABELS } from '../request/index.ts';
 
 const dirs: string[] = [];
 const saved = { ...doctorDeps };
@@ -105,7 +109,25 @@ beforeEach(() => {
     subscriptions: () => [{ name: 'claude', harness: 'claude' }, { name: 'codex', harness: 'codex' }],
     preflight: () => [claudeReady, codexMissing],
     usage: async () => ({ windows: [{ name: 'seven_day', kind: 'weekly', usedPct: 10, resetsAt: null }] }),
+    access: (repo: string) => repoAccess(github(repo)),
   } satisfies Partial<typeof doctorDeps>);
+});
+
+/** The requests repo as `bot` sees it, through the real gh client: `role` on it, and every air label but `lacking`. */
+let role: Permission = 'write';
+let lacking: string[] = [];
+let ghCalls: string[] = [];
+function github(repo: string) {
+  const gh = fakeGitHub({ repo });
+  gh.setPermission(repo, 'bot', role);
+  for (const l of LABELS) if (!lacking.includes(l.name)) gh.labels.add(l.name);
+  const f = fakeGh(gh);
+  ghCalls = f.calls;
+  return requestsRepo(repo, createGh(f.run));
+}
+beforeEach(() => {
+  role = 'write';
+  lacking = [];
 });
 
 test('a ready machine exits 0; a broken optional agent is only a warning', async () => {
@@ -119,6 +141,8 @@ test('a ready machine exits 0; a broken optional agent is only a warning', async
     '✓ git: git version 2.43.0',
     '✓ gh: logged in',
     `✓ config: ${config}, requests repo acme/requests`,
+    '✓ requests repo: bot has write access to acme/requests',
+    '✓ labels: every air label is on acme/requests',
     `✓ workspace_root: ${home}/air (air creates it)`,
     '✓ claude: 2.1.311 (Claude Code)',
     '✓ claude login claude: ready, subscription usage readable',
@@ -167,6 +191,34 @@ test('each required check fails on its own, with its fix', async () => {
   assert.deepEqual(await fails(), [`config: ${config}: repo must be a non-empty string | fix that in ${config} (docs/config.md)`]);
   rmSync(config);
   assert.deepEqual(await fails(), [`config: ${config} does not exist | run \`air serve\` (or \`air skill install\`, to only request work) in a terminal: its first run writes it`]);
+});
+
+test('requests repo: the gh login needs triage or write there, and the air labels; doctor only reads', async () => {
+  const lines = async () => (await doctor(doctorDeps)).filter((l) => /^(requests repo|labels):/.test(l.what)).map((l) => `${l.mark} ${l.what}${l.fix ? ` | ${l.fix}` : ''}`);
+  const ask = 'ask an admin of acme/requests to give bot write access (Settings > Collaborators), or serve from an account that has it';
+  for (const r of ['read', 'none'] as const) {
+    role = r;
+    assert.deepEqual(await lines(), [`fail requests repo: bot has ${r} access to acme/requests; air serve needs triage or write to label, assign and comment on requests | ${ask}`]);
+  }
+  role = 'triage';
+  assert.deepEqual(await lines(), ['ok requests repo: bot has triage access to acme/requests', 'ok labels: every air label is on acme/requests']);
+  lacking = ['air:cancel', 'air:paused'];
+  assert.deepEqual(await lines(), [
+    'ok requests repo: bot has triage access to acme/requests',
+    `fail labels: acme/requests lacks air:paused, air:cancel, and bot's triage access can't create labels | ${ask}; or have someone with write access run \`air serve\` once, which creates them`,
+  ]);
+  role = 'maintain';
+  assert.deepEqual(await lines(), ['ok requests repo: bot has maintain access to acme/requests', 'warn labels: acme/requests lacks air:paused, air:cancel | air serve creates them when it starts']);
+  assert.equal((await call('doctor')).code, 0);
+  // Doctor reads (the login, the repo's permissions, the labels) and never writes: no label is created.
+  assert.ok(ghCalls.length > 0);
+  for (const c of ghCalls) assert.match(c, /--method GET|--paginate/, c);
+  doctorDeps.access = async () => { throw new Error('Not Found (HTTP 404)'); };
+  assert.deepEqual(await lines(), ["fail requests repo: can't read acme/requests: Not Found (HTTP 404) | check that repo in the config names a repo the gh login can see (`gh repo view acme/requests`)"]);
+  // Logged out, the repo is not read at all.
+  doctorDeps.gh = () => 'logged-out';
+  doctorDeps.access = async () => assert.fail('read the repo while logged out');
+  assert.deepEqual(await lines(), []);
 });
 
 test('workspace_root must be writable, or creatable', async () => {

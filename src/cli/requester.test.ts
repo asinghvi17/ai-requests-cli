@@ -132,6 +132,13 @@ test('air fetch writes DIR, default ./air-ISSUE; failures exit 1', async () => {
   } finally {
     process.chdir(cwd);
   }
+
+  // Released: nothing to fetch, so exit 1, and no empty DIR is left behind.
+  gh = requestIssue();
+  final({ status: 'released', deliver: 'comment', prs: [], report: undefined });
+  const none = join(tmp(), 'none');
+  assert.deepEqual(await call('fetch', '1', none), { code: 1, out: '', err: "air fetch: #1's latest result (released) has nothing to fetch: no report, pull request, artifact or checkpoint\n" });
+  assert.ok(!existsSync(none));
 });
 
 test('air retry edits the body and labels; --effort is checked; refusals exit 1', async () => {

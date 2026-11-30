@@ -37,7 +37,17 @@ Inside a tmux of your own, `air serve` runs in the current pane instead. Off a t
 just serves: it asks nothing, and changes no config or trust.
 
 `air serve --once` runs one poll, waits for the jobs it started, and exits. It stays in the current terminal
-and never attaches; with a server already running it fails.
+and never attaches; with a server already running it fails. Its exit status:
+
+| Status | When |
+| --- | --- |
+| 0 | the run worked: it claimed and finished its jobs, or found nothing it could claim |
+| 1 | something failed: the air labels could not be set up, the poll failed 3 times, a claim attempt failed (GitHub refused a step), or another server holds the serve lock |
+| 2 | a usage error (a bad flag) |
+
+A claim that fails under `--once` is given up for that run, not retried later; the log says which gh call
+(method and path) GitHub refused, and what of the claim's cleanup could not be undone. A job's own failure
+(setup, the agent) is reported on its issue and does not change the status.
 
 ## How claiming works
 

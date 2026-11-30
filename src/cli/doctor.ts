@@ -5,8 +5,10 @@
 import { homedir } from 'node:os';
 import {
   configPath, defaultPreflightDeps, doctor, ghState, gitVersion, hostOs, preflight,
-  type AgentCheck, type Config, type GhState, type Line, type Login, type Mark, type Os,
+  type AgentCheck, type Config, type GhState, type Line, type Login, type Mark, type Os, type RepoAccess,
 } from '../setup/index.ts';
+import { requestsRepo, type RequestsRepo } from '../gh/index.ts';
+import { LABELS } from '../request/index.ts';
 import { checkTmux, tmuxVersion } from '../server/index.ts';
 import { configFile as subscriptionsFile, loadConfig as loadSubscriptions, readUncached, type Reading, type SubscriptionConfig } from '../agents/index.ts';
 import type { Invocation } from './args.ts';
@@ -26,7 +28,15 @@ export const doctorDeps = {
   subscriptions: (): SubscriptionConfig[] => loadSubscriptions(subscriptionsFile()),
   preflight: (config: Config, logins: Login[], os: Os): AgentCheck[] => preflight(config, logins, { ...defaultPreflightDeps(doctorDeps.configPath()), os }),
   usage: (sub: Exclude<SubscriptionConfig, { harness: 'manual' }>): Promise<Reading> => readUncached(sub),
+  access: (repo: string): Promise<RepoAccess> => repoAccess(requestsRepo(repo)),
 };
+
+/** The gh login's role on the requests repo and the air labels it lacks: GETs only. */
+export async function repoAccess(gh: RequestsRepo): Promise<RepoAccess> {
+  const [login, role, have] = await Promise.all([gh.viewer(), gh.viewerPermission(), gh.labelNames()]);
+  const names = new Set(have.map((l) => l.toLowerCase()));
+  return { login, role, missingLabels: LABELS.map((l) => l.name).filter((l) => !names.has(l.toLowerCase())) };
+}
 
 const SYMBOL: Record<Mark, string> = { ok: '✓', warn: '!', fail: '✗' };
 

@@ -146,6 +146,10 @@ export function fakeGitHub(opts: { repo?: string; viewer?: string; viewerAssocia
       mayLabel();
       i.labels = i.labels.filter((l) => l !== label);
     },
+    async labelNames() {
+      log.push('labelNames');
+      return [...st.labels];
+    },
     async ensureLabels(want) {
       const created = want.map((l) => l.name).filter((name) => !st.labels.has(name));
       log.push(`ensureLabels ${created.join(',')}`);
@@ -170,6 +174,10 @@ export function fakeGitHub(opts: { repo?: string; viewer?: string; viewerAssocia
       if (push(r)) return role(r, login);
       if (login === me) return 'none';
       throw forbidden();
+    },
+    async viewerPermission() {
+      log.push('viewerPermission');
+      return role(repo, me);
     },
     async pullHead(r, n) {
       log.push(`pullHead ${r} ${n}`);

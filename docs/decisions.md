@@ -870,3 +870,22 @@ specifier's target is its path.
   `air-result` block is unchanged (`prs` already holds the URLs).
 - `repoInfo` and `createFork` went on `RequestsRepo` in `gh/issues.ts`, next to `permission` and `pullHead`,
   its other calls on any repo of the host; the claim checks and delivery both have it.
+
+## 2026-11-30: rough edges from the 0.5.0 smoke test (0.5.1)
+
+A smoke run of `air serve` where gh refused label create, the assignees POST and DELETE and the comment
+DELETE did no work and still looked fine.
+
+- `air serve --once` exits 1 when the labels could not be set up, the poll failed its tries, or a claim
+  attempt threw; finding nothing to claim stays 0 (docs/serving.md has the table). Under `--once` a failed
+  claim is given up for the run, and the log says so instead of "trying it again in 60 min".
+- `GhError` carries the refused call's `route` (`METHOD path`, from the argv; never a token or body), and
+  `ghFailure` puts it in log lines. `claim()` takes a `log`: each cleanup failure (the comment delete, the
+  release marker, the unassign, the release after a failed label) is logged and the cleanup goes on. An
+  undeletable claim comment stays, with a release marker after it, and the log says it remains.
+- `air doctor` checks the requests repo: the login's role from the repo's `permissions` (`viewerPermission`,
+  a read any role may make; the collaborator permission API needs push, so it can't tell triage from none),
+  triage or more passing, and the air labels (`labelNames`). It only reads.
+- The claim comment says what the server will check out if the claim holds, instead of "checked out at"
+  before setup ran: rewording was simpler than a second comment after setup.
+- `air fetch` refuses a result with nothing in it (a released one) before creating `DIR`.

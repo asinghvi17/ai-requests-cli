@@ -18,6 +18,8 @@ export interface FakeGh {
   hang?: (args: string) => boolean;
   /** The first call matching this fails with a 502 (then it is cleared). */
   failOnce?: (args: string) => boolean;
+  /** Every call matching this is refused with a 403, as GitHub refuses a token without the scope. */
+  forbid?: (args: string) => boolean;
   /** The next PR is created but its response is lost (a 502). */
   failNextPull?: boolean;
 }
@@ -71,7 +73,13 @@ export function fakeGh(gh: FakeGitHub): FakeGh {
       if ((m = /^repos\/([^/]+\/[^/]+)$/.exec(path)) && method === 'GET') {
         const info = await gh.repoInfo(m[1]!);
         if (!info) return fail(404, 'Not Found');
-        return ok({ full_name: info.fullName, fork: info.parent !== undefined, ...(info.parent ? { parent: { full_name: info.parent }, source: { full_name: info.source ?? info.parent } } : {}) });
+        // As GitHub: `permissions` is the caller's own role (here only for the requests repo).
+        const rank = ['read', 'triage', 'write', 'maintain', 'admin'].indexOf(m[1] === gh.repo ? await gh.viewerPermission() : 'none');
+        const permissions = { pull: rank >= 0, triage: rank >= 1, push: rank >= 2, maintain: rank >= 3, admin: rank >= 4 };
+        return ok({
+          full_name: info.fullName, fork: info.parent !== undefined, permissions,
+          ...(info.parent ? { parent: { full_name: info.parent }, source: { full_name: info.source ?? info.parent } } : {}),
+        });
       }
       if ((m = /^repos\/([^/]+\/[^/]+)\/forks$/.exec(path)) && method === 'POST') return ok({ full_name: await gh.createFork(m[1]!) });
       if ((m = /^repos\/([^/]+\/[^/]+)\/pulls$/.exec(path)) && method === 'POST') {
@@ -181,6 +189,7 @@ export function fakeGh(gh: FakeGitHub): FakeGh {
       f.failOnce = undefined;
       return Promise.resolve(fail(502, 'Server Error'));
     }
+    if (f.forbid?.(joined)) return Promise.resolve(fail(403, 'Resource not accessible by integration'));
     if (f.hang?.(joined)) {
       return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
     }

@@ -23,11 +23,20 @@ const KILL_GRACE_MS = 2_000;
 export class GhError extends Error {
   readonly kind: GhErrorKind;
   readonly status: number | undefined;
-  constructor(kind: GhErrorKind, message: string, status?: number) {
+  /** The call GitHub refused, as `METHOD path` (no token, no body), when it came from `gh api`. */
+  readonly route: string | undefined;
+  constructor(kind: GhErrorKind, message: string, status?: number, route?: string) {
     super(message);
     this.kind = kind;
     this.status = status;
+    this.route = route;
   }
+}
+
+/** `e`'s message, with the gh route that failed when it has one. */
+export function ghFailure(e: unknown): string {
+  const message = e instanceof Error ? e.message : String(e);
+  return e instanceof GhError && e.route ? `${message} (gh api ${e.route})` : message;
 }
 
 // Settles once. With `outFile`, stdout goes to that file and passing its limit kills gh and rejects. If gh exits before reading its input (a stdin write error: EPIPE, or ENOTCONN on macOS), a failing gh still resolves so its own
@@ -122,7 +131,7 @@ export const spawnGh: Runner = (args, input, signal, outFile) =>
 export type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 export type ApiOptions = { method?: Method; body?: unknown; headers?: Record<string, string> };
 
-function mapError(r: RunResult): GhError {
+function mapError(r: RunResult, route: string): GhError {
   const stderr = r.stderr.trim();
   const status = Number(/\(HTTP (\d{3})\)/.exec(stderr)?.[1]) || undefined;
   let message = stderr.replace(/^gh: /, '') || `gh exited ${r.code}`;
@@ -141,7 +150,7 @@ function mapError(r: RunResult): GhError {
     : status === 422 ? 'validation'
     : status !== undefined && status >= 500 ? 'server'
     : 'other';
-  return new GhError(kind, message, status);
+  return new GhError(kind, message, status, route);
 }
 
 export type Gh = {
@@ -171,7 +180,9 @@ export function createGh(run: Runner = spawnGh, opts: { timeoutMs?: number } = {
   const limit = opts.timeoutMs ?? GH_TIMEOUT_MS;
   const call = async (args: string[], input?: string, timeoutMs = limit, out?: OutFile): Promise<unknown> => {
     const ctl = new AbortController();
-    const timedOut = () => new GhError('timeout', `gh ${args.slice(0, 2).join(' ')} timed out after ${Math.round(timeoutMs / 1000)} s`);
+    const m = args.indexOf('--method');
+    const route = `${m >= 0 ? args[m + 1] : 'GET'} ${args[1]}`;
+    const timedOut = () => new GhError('timeout', `gh ${args.slice(0, 2).join(' ')} timed out after ${Math.round(timeoutMs / 1000)} s`, undefined, route);
     let timer: NodeJS.Timeout | undefined;
     const expired = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
@@ -187,7 +198,7 @@ export function createGh(run: Runner = spawnGh, opts: { timeoutMs?: number } = {
     } finally {
       clearTimeout(timer);
     }
-    if (r.code !== 0) throw mapError(r);
+    if (r.code !== 0) throw mapError(r, route);
     if (out || r.stdout.trim() === '') return undefined; // a download, or 204 No Content
     try {
       return JSON.parse(r.stdout);
