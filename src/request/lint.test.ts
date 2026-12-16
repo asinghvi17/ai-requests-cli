@@ -65,7 +65,7 @@ test('examples parse to the expected requests', () => {
     timeoutMinutes: 180,
   });
   const fork = lint(read('spec/examples/fork-pr.md')).request!;
-  assert.deepEqual([fork.deliver, fork.repos], ['pr', [{ url: 'https://github.com/plotting-oss/PlotKit.jl.git', ref: 'main', path: 'PlotKit.jl', fork: 'alice-lab' }]]);
+  assert.deepEqual([fork.deliver, fork.repos], ['pr', [{ url: 'https://github.com/plotting-oss/PlotKit.jl.git', ref: 'main', path: 'PlotKit.jl', fork: true }]]);
   assert.equal(isDraft(fork.repos[0]!), true);
   const research = lint(read('spec/examples/research-summary.md')).request!;
   assert.equal(research.context?.bytes, 1843302);
@@ -469,40 +469,45 @@ test('fork and draft: a pull request from a fork, a draft by default', () => {
     assert.deepEqual(r.errors, []);
     return r.request!;
   };
-  const forked = passes(pr([A, 'ref: main', 'fork: alice'], ['url: https://github.com/o/b', 'ref: main', 'draft: true'], ['url: https://github.com/o/c', 'ref: main', 'fork: bob', 'draft: false', 'path: c']));
+  const forked = passes(pr([A, 'ref: main', 'fork: true'], ['url: https://github.com/o/b', 'ref: main', 'draft: true'], ['url: https://github.com/o/c', 'ref: main', 'fork: true', 'draft: false', 'path: c']));
   assert.deepEqual(forked.repos, [
-    { url: 'https://github.com/upstream/a.git', ref: 'main', path: 'a', fork: 'alice' },
+    { url: 'https://github.com/upstream/a.git', ref: 'main', path: 'a', fork: true },
     { url: 'https://github.com/o/b', ref: 'main', path: 'b', draft: true },
-    { url: 'https://github.com/o/c', ref: 'main', path: 'c', fork: 'bob', draft: false },
+    { url: 'https://github.com/o/c', ref: 'main', path: 'c', fork: true, draft: false },
   ]);
   assert.deepEqual(forked.repos.map(isDraft), [true, true, false]);
-  assert.deepEqual(forked.repos.map(pushUrl), ['https://github.com/alice/a.git', 'https://github.com/o/b', 'https://github.com/bob/c.git']);
+  // The fork is the serving account's own.
+  assert.deepEqual(forked.repos.map((r) => pushUrl(r, 'bot')), ['https://github.com/bot/a.git', 'https://github.com/o/b', 'https://github.com/bot/c.git']);
   // Without either, nothing changes: no draft, pushed to the url itself.
   const plain = passes(pr([A, 'ref: main'])).repos[0]!;
   assert.equal(isDraft(plain), false);
-  assert.equal(pushUrl(plain), 'https://github.com/upstream/a.git');
+  assert.equal(pushUrl(plain, 'bot'), 'https://github.com/upstream/a.git');
 
-  oneError(pr([A, 'ref: main', 'fork: -alice']), /`repos\[0\].fork` must be a GitHub account or organization name/);
-  oneError(pr([A, 'ref: main', 'fork: alice/a']), /`repos\[0\].fork` must be a GitHub account/);
-  oneError(pr([A, 'ref: main', 'fork: Upstream']), /`repos\[0\].fork` names Upstream, which owns the repo itself/);
-  oneError(pr(['url: https://git.example.test/a.git', 'ref: main', 'fork: alice']), /`repos\[0\].fork` needs `repos\[0\].url` to be https:\/\/HOST\/OWNER\/NAME/);
+  // `fork` is `true`, unquoted: no owner, no `false`.
+  for (const v of ['alice', '"true"', 'false', 'yes']) oneError(pr([A, 'ref: main', `fork: ${v}`]), /`repos\[0\].fork` must be `true`, unquoted/);
+  oneError(pr(['url: https://git.example.test/a.git', 'ref: main', 'fork: true']), /`repos\[0\].fork` needs `repos\[0\].url` to be https:\/\/HOST\/OWNER\/NAME/);
   oneError(pr([A, 'ref: main', 'draft: yes']), /`repos\[0\].draft` must be `true` or `false`, unquoted/);
   oneError(pr([A, 'ref: main', 'draft: "true"']), /`repos\[0\].draft` must be `true` or `false`, unquoted/);
-  oneError(pr([A, 'ref: main'], ['url: https://github.com/o/b', 'pr: 3', 'deliver: none', 'fork: alice']), /`repos\[1\]` has `deliver: none`, so it is never pushed: drop `fork`/);
+  oneError(pr([A, 'ref: main'], ['url: https://github.com/o/b', 'pr: 3', 'deliver: none', 'fork: true']), /`repos\[1\]` has `deliver: none`, so it is never pushed: drop `fork`/);
   oneError(pr([A, 'ref: main'], ['url: https://github.com/o/b', 'pr: 3', 'deliver: none', 'draft: true']), /drop `draft`/);
   // Only `deliver: pr` pushes.
   const other = (deliver: string, key: string) => body(`air: 0\neffort: S\ndeliver: ${deliver}\n${reposOf([A, 'ref: main', key])}`, SECTIONS + CTX);
-  const e = oneError(other('comment', 'fork: alice'), /`repos\[0\]` sets `fork`, which only `deliver: pr` uses; `deliver: comment` pushes nothing/);
+  const e = oneError(other('comment', 'fork: true'), /`repos\[0\]` sets `fork`, which only `deliver: pr` uses; `deliver: comment` pushes nothing/);
   assert.equal(e.line, 8);
   oneError(other('artifact', 'draft: false'), /`repos\[0\]` sets `draft`, which only `deliver: pr` uses/);
-  oneError(body(`${MIN}\nfork: alice`), /unknown key `fork`/);
+  oneError(body(`${MIN}\nfork: yes`), /unknown key `fork`/);
 
-  // A checkpoint branch in a fork is one of air's own.
+  // A checkpoint branch in a fork names the fork's owner, and is one of air's own.
   const SHA = 'e'.repeat(40);
-  const resumed = (branch: string) => `${pr([A, 'ref: main', 'fork: alice']).replace('\n---\n', `\nresume:\n  branches:\n    - repo: a\n      branch: ${branch}\n      sha: "${SHA}"\n---\n`)}`;
-  assert.equal(lint(resumed('air/7')).ok, true);
-  assert.equal(lint(resumed('air/7-2')).ok, true);
-  oneError(resumed('main'), /`resume.branches\[0\].branch` is in a fork, where air pushes only `air\/<N>` and `air\/<N>-<k>` branches: `main`/);
+  const resumed = (fork: boolean, ...branch: string[]) =>
+    `${pr([A, 'ref: main', ...(fork ? ['fork: true'] : [])]).replace('\n---\n', `\nresume:\n  branches:\n    - repo: a\n${branch.map((l) => `      ${l}\n`).join('')}---\n`)}`;
+  const at = (b: string, owner?: string) => [`branch: ${b}`, `sha: "${SHA}"`, ...(owner ? [`owner: ${owner}`] : [])];
+  assert.deepEqual(passes(resumed(true, ...at('air/7', 'carol'))).resume!.branches, [{ repo: 'a', branch: 'air/7', sha: SHA, owner: 'carol' }]);
+  assert.equal(lint(resumed(true, ...at('air/7-2', 'carol'))).ok, true);
+  oneError(resumed(true, ...at('main', 'carol')), /`resume.branches\[0\].branch` is in a fork, where air pushes only `air\/<N>` and `air\/<N>-<k>` branches: `main`/);
+  oneError(resumed(true, ...at('air/7')), /`resume.branches\[0\]` is for `a`, which has `fork`: it needs `owner`/);
+  oneError(resumed(false, ...at('air/7', 'carol')), /`resume.branches\[0\].owner` is only for a repo with `fork`/);
+  oneError(resumed(true, ...at('air/7', '-carol')), /`resume.branches\[0\].owner` must be a GitHub account name/);
 });
 
 test('resume: checkpoint branches and the out/ zip', () => {

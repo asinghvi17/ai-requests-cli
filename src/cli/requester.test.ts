@@ -75,7 +75,7 @@ test('air status without ISSUE: the jobs and leftovers on this machine, or that 
   assert.equal(r.code, 0);
   assert.equal(r.out, `air on this machine: workspace_root ${root}, state dir ${stateDir}\nserve: not running\njobs held: 0\ntmux (-L air): no server\nclean: nothing left behind\n`);
   const at = new Date().toISOString();
-  const dir = createWorkspace(root, { version: 1, repo: 'o/requests', issue: 3, title: 't', author: 'a', url: 'u', host: 'box', nonce: 'aaaaaaaaaaaa', repos: [], phase: 'done', createdAt: at, updatedAt: at }, 'body');
+  const dir = createWorkspace(root, { version: 1, repo: 'o/requests', issue: 3, title: 't', author: 'a', url: 'u', host: 'box', login: 'bot', nonce: 'aaaaaaaaaaaa', repos: [], phase: 'done', createdAt: at, updatedAt: at }, 'body');
   statusDeps.panes = async () => { throw new Error('no tmux'); };
   const left = await call('status');
   assert.match(left.out, new RegExp(`tmux: could not be asked\nworkspaces due for removal: 1\n  o/requests#3 done: ${dir}\nleft behind: 1; `));

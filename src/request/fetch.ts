@@ -152,8 +152,9 @@ export async function fetchResult(opts: FetchOptions): Promise<Fetched> {
         for (const b of r.resume.branches) {
           const entry = linted.request.repos.find((e) => e.path === b.repo);
           if (!entry) throw new FetchError(`#${n}'s body has no \`repos\` entry with path \`${b.repo}\` for the checkpoint branch ${b.branch}`);
-          // The checkpoint branch is where it was pushed: the entry's fork, or its url.
-          const url = pushUrl(entry);
+          // The checkpoint branch is where it was pushed: the fork of the server that pushed it, or the entry's url.
+          if (entry.fork && !b.owner) throw new FetchError(`the checkpoint branch ${b.branch} of \`${b.repo}\` is in a fork, but the result doesn't name the fork's \`owner\``);
+          const url = entry.fork ? pushUrl(entry, b.owner!) : entry.url;
           log(`cloning ${url} at ${b.sha} (branch ${b.branch}) into repo/${b.repo}`);
           await clone(url, b.sha, b.repo, b.branch);
         }

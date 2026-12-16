@@ -6,7 +6,7 @@ model: medium
 repos:
   - url: https://github.com/plotting-oss/PlotKit.jl.git
     ref: main
-    fork: alice-lab
+    fork: true
 setup:
   - cd repo/PlotKit.jl && julia --project=. -e 'using Pkg; Pkg.instantiate()'
 check: cd repo/PlotKit.jl && julia --project=. -e 'using PlotKit'
@@ -22,7 +22,7 @@ PlotKit.jl is an upstream open-source package that we can't push to. `ticks(0, 1
 `[0, 2, 4, 6, 8]`: the end of the range is dropped when it falls on a tick. It should return
 `[0, 2, 4, 6, 8, 10]`. The bug is in the loop bound in `src/ticks.jl`.
 
-air pushes the branch to our fork, alice-lab/PlotKit.jl, and opens a draft pull request on
+air pushes the branch to the volunteer's own fork of PlotKit.jl and opens a draft pull request on
 plotting-oss/PlotKit.jl from there; we mark it ready after a look. Write the summary in `out/REPORT.md` for
 the upstream maintainers: what was wrong, the fix, and the new tests.
 

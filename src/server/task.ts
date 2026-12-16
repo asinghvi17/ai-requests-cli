@@ -10,16 +10,17 @@ export function requestText(body: string): string {
   return fm.bodyStart === undefined ? '' : fm.lines.slice(fm.bodyStart).join('\n').trim();
 }
 
-const DELIVERY: Record<Request['deliver'], (r: Request) => string> = {
+/** The delivery section, for a server logged in as `login` (whose fork a `fork` entry goes to). */
+const DELIVERY: Record<Request['deliver'], (r: Request, login: string) => string> = {
   comment: () =>
     'Deliver a written report. When you are done, write your final report in Markdown to `out/REPORT.md`; ' +
     'air posts it on the issue as a comment.',
-  pr: ({ repos }) => {
+  pr: ({ repos }, login) => {
     const targets = repos.filter((r) => r.deliver !== 'none');
     return [
       'Deliver pull requests. air opens one for each of these repos in which you commit work:',
       '',
-      ...targets.map((r) => `- \`repo/${r.path}/\`: ${isDraft(r) ? 'a draft ' : ''}against \`${r.ref}\` of ${r.url}${r.fork !== undefined ? `, from the fork ${pushUrl(r)}` : ''}`),
+      ...targets.map((r) => `- \`repo/${r.path}/\`: ${isDraft(r) ? 'a draft ' : ''}against \`${r.ref}\` of ${r.url}${r.fork ? `, from the fork ${pushUrl(r, login)}` : ''}`),
       '',
       'In each repo you change, commit your work on a new branch. Uncommitted changes are not delivered, and a repo with ' +
       'no commits beyond the commit it was checked out at gets no PR; if no repo has any, the request fails. ' +
@@ -69,7 +70,7 @@ export function taskPrompt(state: State, request: Request, body: string, dir: st
     '',
     '## Delivering',
     '',
-    DELIVERY[request.deliver](request),
+    DELIVERY[request.deliver](request, state.login),
     '',
     `When you have finished, and only then, create the empty file \`${DONE_FILE}\` in \`${dir}\`. air delivers the result`,
     'as soon as that file appears, and closes your session.',

@@ -105,11 +105,11 @@ test('partial: checkpoint branches at their sha, on their branch, and out/', asy
   assert.equal(readFileSync(join(dir, 'REPORT.md'), 'utf8'), 'The report.\n');
 });
 
-test('partial with `fork`: the checkpoint branch is cloned from the fork, not the repo', async () => {
-  const body = requestBody(['    fork: alice']);
-  // Only the fork has the checkpoint; the repo itself points nowhere.
-  const env = insteadOfAll([[bare.bare, 'https://github.com/alice/service.git'], [join(tmp(), 'missing.git'), SERVICE]]);
-  const resume = { branches: [{ repo: 'service', branch: 'air/1', sha: bare.first }] };
+test("partial with `fork`: the checkpoint branch is cloned from its owner's fork, not the repo", async () => {
+  const body = requestBody(['    fork: true']);
+  // Only the fork of the server that pushed it has the checkpoint; the repo itself points nowhere.
+  const env = insteadOfAll([[bare.bare, 'https://github.com/carol/service.git'], [join(tmp(), 'missing.git'), SERVICE]]);
+  const resume = { branches: [{ repo: 'service', branch: 'air/1', sha: bare.first, owner: 'carol' }] };
   const gh = requestIssue({ body, labels: ['air:partial'], results: [{ result: result({ status: 'partial', resume }), release: true }] });
   const dir = join(tmp(), 'f');
   assert.deepEqual((await fetchResult({ ...opts(gh, dir), env })).written, ['REPORT.md', 'repo/service']);

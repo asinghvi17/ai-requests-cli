@@ -116,9 +116,9 @@ export async function setup(opts: SetupOptions): Promise<SetupResult> {
     for (const b of request.resume?.branches ?? []) {
       step = `the checkpoint checkout of ${code(b.repo)}`;
       note(`checking out checkpoint ${b.sha} as ${b.branch} in repo/${b.repo}`);
-      // A checkpoint in a fork is fetched from the fork, where it was pushed.
+      // A checkpoint in a fork is fetched from the fork it was pushed to: the `owner`'s (lint requires it there).
       const entry = request.repos.find((r) => r.path === b.repo);
-      const from = entry?.fork !== undefined ? { from: pushUrl(entry) } : {};
+      const from = entry?.fork && b.owner ? { from: pushUrl(entry, b.owner) } : {};
       try {
         await checkoutCheckpoint({ dir: join(dir, 'repo', b.repo), sha: b.sha, branch: b.branch, ...from, log, env: opts.env ?? process.env, timeoutMs });
       } catch (e) {

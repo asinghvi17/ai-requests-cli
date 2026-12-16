@@ -28,7 +28,7 @@ let nonces = 0;
 function ws(root: string, issue: number, phase: Phase, status?: JobStatus, ago = 0): string {
   const at = new Date(NOW.getTime() - ago).toISOString();
   const state: State = {
-    version: 1, repo: 'o/requests', issue, title: 't', author: 'alice', url: 'u', host: 'box', nonce: `nonce${String(++nonces).padStart(8, '0')}`,
+    version: 1, repo: 'o/requests', issue, title: 't', author: 'alice', url: 'u', host: 'box', login: 'bot', nonce: `nonce${String(++nonces).padStart(8, '0')}`,
     repos: [], phase, createdAt: at, updatedAt: at,
     ...(status ? { job: { status, harness: 'claude', subscription: 'max', model: 'sonnet', runMs: 0, starts: 1 } } : {}),
   };
@@ -64,7 +64,7 @@ test('the pass touches only its own repo (another server may serve another from 
   const done = ws(root, 3, 'done', 'done');
   const other = join(root, 'other__repo', '9-aaaaaaaaaaaa');
   mkdirSync(join(root, 'notes', '9-aaaaaaaaaaaa'), { recursive: true });
-  const state: State = { version: 1, repo: 'other/repo', issue: 9, title: 't', author: 'a', url: 'u', host: 'box', nonce: 'aaaaaaaaaaaa', repos: [], phase: 'done', createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
+  const state: State = { version: 1, repo: 'other/repo', issue: 9, title: 't', author: 'a', url: 'u', host: 'box', login: 'bot', nonce: 'aaaaaaaaaaaa', repos: [], phase: 'done', createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
   createWorkspace(root, state, 'body');
   assert.deepEqual(leftovers({ root, stateDir, now: NOW }).due.map((w) => w.dir), [done, other]);
   tidy({ root, repo: 'o/requests', stateDir, now: NOW, log: () => {} });

@@ -1,6 +1,6 @@
-// `deliver: pr` from a fork (spec/v0.md §6): the branch goes to `<fork>/<name>` only, the fork is created when it
-// is missing and the server's own, and the pull request on the target is cross-repo (`<fork>:air/<N>`), a draft
-// by default. Real git against local bare repos; GitHub through the gh fakes.
+// `deliver: pr` from a fork (spec/v0.md §6): the branch goes only to the serving account's own fork
+// `<login>/<name>`, created when it is missing, and the pull request on the target is cross-repo
+// (`<login>:air/<N>`), a draft by default. Real git against local bare repos; GitHub through the gh fakes.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -40,17 +40,17 @@ const body = (repo: string[]) =>
   `---\nair: 0\neffort: S\ndeliver: pr\nrepos:\n  - url: ${UPSTREAM}\n    ref: main\n${repo.map((l) => `    ${l}\n`).join('')}---\n\n## Task\n\nDo it.\n\n## Done when\n\n- done\n\n## Context\n\nThe repo.\n`;
 
 /**
- * Issue 7 claimed by `bot` with the agent's work committed in repo/service. `fork` names the fork's owner, whose
- * bare repo is on disk (an empty one if GitHub has no fork yet: `createFork` makes it known); `setup` arranges the
- * fake GitHub before the claim.
+ * Issue 7 claimed by `bot` with the agent's work committed in repo/service. With `forked`, bot's fork
+ * bot/service has a bare repo on disk (GitHub knows it only if `setup` adds it, or `createFork` makes it);
+ * `setup` arranges the fake GitHub before the claim.
  */
-async function claimed(repo: string[], fork: string | undefined, setup: (gh: ReturnType<typeof fakeGitHub>) => void) {
+async function claimed(repo: string[], forked: boolean, setup: (gh: ReturnType<typeof fakeGitHub>) => void) {
   const d = tmp();
   const up = makeBareRepo(join(d, 'up'));
   const forkBare = join(d, 'fork.git');
   git(d, 'clone', '-q', '--bare', up.bare, forkBare);
   const pairs: [string, string][] = [[up.bare, UPSTREAM]];
-  if (fork) pairs.push([forkBare, `https://github.com/${fork}/service.git`]);
+  if (forked) pairs.push([forkBare, 'https://github.com/bot/service.git']);
   const env = insteadOfAll(pairs, GIT_ENV);
 
   const store = fakeGitHub();
@@ -87,12 +87,14 @@ async function claimed(repo: string[], fork: string | undefined, setup: (gh: Ret
 /** Each test makes repos and runs git many times: more than bun's default 5 s on a slow runner. */
 const SLOW = { timeout: 60_000 };
 
-test('fork exists: the branch goes to the fork only, and a draft cross-repo PR is opened on the target', SLOW, async () => {
-  const w = await claimed(['fork: carol'], 'carol', (gh) => {
-    gh.addRepo('carol/service', 'o/service');
-    gh.setPermission('carol/service', 'bot', 'write');
-    gh.setPermission('carol/service', 'alice', 'admin');
-  });
+/** GitHub knows o/service and, with `fork`, bot's fork of it. */
+const withFork = (gh: ReturnType<typeof fakeGitHub>) => {
+  gh.addRepo('o/service');
+  gh.addRepo('bot/service', 'o/service');
+};
+
+test("fork exists: the branch goes to the server's own fork only, and a draft cross-repo PR is opened on the target", SLOW, async () => {
+  const w = await claimed(['fork: true'], true, withFork);
   const upBefore = heads(w.up);
   const r = await deliver(w.ctx, w.dir, readState(w.dir), w.request, 'footer', undefined);
   assert.equal(r.ok, true, JSON.stringify(r));
@@ -100,57 +102,65 @@ test('fork exists: the branch goes to the fork only, and a draft cross-repo PR i
   assert.deepEqual(heads(w.up), upBefore, 'nothing is pushed to the target');
   assert.equal(w.fg.pulls.length, 1);
   const pr = w.fg.pulls[0]!;
-  assert.deepEqual([pr.repo, pr.head, pr.base, pr.draft], ['o/service', 'carol:air/7', 'main', true]);
+  assert.deepEqual([pr.repo, pr.head, pr.base, pr.draft], ['o/service', 'bot:air/7', 'main', true]);
   assert.match(pr.body, /^Part of o\/requests#7\n\nFixed it\./);
   // The result comment links the cross-repo PR, and its result block lists it.
   if (!r.ok) return;
-  assert.match(r.comment, /^Opened a pull request:\n\n- `service`: draft https:\/\/github\.com\/o\/service\/pull\/100 from branch `carol:air\/7`/);
+  assert.match(r.comment, /^Opened a pull request:\n\n- `service`: draft https:\/\/github\.com\/o\/service\/pull\/100 from branch `bot:air\/7`/);
   assert.match(r.comment, /prs:\n {2}- repo: service\n {4}url: https:\/\/github\.com\/o\/service\/pull\/100/);
   assert.ok(!w.store.log.some((l) => l.startsWith('createFork')));
 });
 
-test("fork missing and the server's own: serve creates it with gh, then pushes there", SLOW, async () => {
-  const w = await claimed(['fork: bot'], 'bot', () => {});
+test('fork missing: serve creates it with gh, then pushes there', SLOW, async () => {
+  const w = await claimed(['fork: true'], true, (gh) => gh.addRepo('o/service'));
   const r = await deliver(w.ctx, w.dir, readState(w.dir), w.request, 'footer', undefined);
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.ok(w.store.log.includes('createFork o/service'));
   assert.ok(w.fg.calls.includes('api repos/o/service/forks --method POST --input -'), w.fg.calls.join('\n'));
-  assert.deepEqual(w.store.repos.get('bot/service'), { fullName: 'bot/service', parent: 'o/service', source: 'o/service' });
+  assert.deepEqual(w.store.repos.get('bot/service'), { fullName: 'bot/service', parent: 'o/service', source: 'o/service', allowForking: true });
   assert.ok(w.logs.includes('#7: forked o/service to bot/service'));
   assert.ok(heads(w.forkBare).includes(`air/7 ${w.sha}`));
   assert.deepEqual(w.fg.pulls.map((p) => [p.head, p.draft]), [['bot:air/7', true]]);
 });
 
-test('at delivery, a repo in the fork\'s place that is not a fork of the target, or a fork gone, is not pushed to', SLOW, async () => {
+test("at delivery, a repo in the fork's place that is not a fork of the target, or a fork under another name, is not pushed to", SLOW, async () => {
   // bot has made a repo called `service` of its own since the claim.
-  const renamed = await claimed(['fork: bot'], 'bot', () => {});
-  renamed.store.addRepo('bot/service');
-  await assert.rejects(deliver(renamed.ctx, renamed.dir, readState(renamed.dir), renamed.request, 'footer', undefined), /bot\/service is not a fork of o\/service/);
+  const mine = await claimed(['fork: true'], true, (gh) => gh.addRepo('o/service'));
+  mine.store.addRepo('bot/service');
+  await assert.rejects(deliver(mine.ctx, mine.dir, readState(mine.dir), mine.request, 'footer', undefined), /bot\/service is not a fork of o\/service/);
+  assert.deepEqual(heads(mine.forkBare).filter((h) => h.startsWith('air/')), []);
+  assert.deepEqual(mine.fg.pulls, []);
+  // bot's fork of o/service is renamed: GitHub hands back that fork, which is not bot/service.
+  const renamed = await claimed(['fork: true'], true, (gh) => gh.addRepo('o/service'));
+  renamed.store.addRepo('bot/svc', 'o/service');
+  await assert.rejects(deliver(renamed.ctx, renamed.dir, readState(renamed.dir), renamed.request, 'footer', undefined), /GitHub forked o\/service to bot\/svc, not bot\/service/);
   assert.deepEqual(heads(renamed.forkBare).filter((h) => h.startsWith('air/')), []);
   assert.deepEqual(renamed.fg.pulls, []);
-  // Gone and someone else's: never created.
-  const gone = await claimed(['fork: carol'], 'carol', (gh) => {
-    gh.addRepo('carol/service', 'o/service');
-    gh.setPermission('carol/service', 'bot', 'write');
-    gh.setPermission('carol/service', 'alice', 'write');
-  });
-  gone.store.repos.delete('carol/service');
-  await assert.rejects(deliver(gone.ctx, gone.dir, readState(gone.dir), gone.request, 'footer', undefined), /the fork carol\/service doesn't exist, and air creates a missing fork only for a server running as carol/);
-  assert.ok(!gone.store.log.some((l) => l.startsWith('createFork')));
+});
+
+test("resumed from a checkpoint in another server's fork: the work goes to a new branch of this server's own fork", SLOW, async () => {
+  const resume = (owner: string) => ({ branches: [{ repo: 'service', branch: 'air/7-2', sha: 'c'.repeat(40), owner }] });
+  const other = await claimed(['fork: true'], true, withFork);
+  const r = await deliver(other.ctx, other.dir, readState(other.dir), { ...other.request, resume: resume('carol') }, 'footer', undefined);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.ok(heads(other.forkBare).includes(`air/7 ${other.sha}`));
+  assert.deepEqual(other.fg.pulls.map((p) => p.head), ['bot:air/7']);
+  // In its own fork, the server moves the checkpoint branch on (here gone since, so free to take).
+  const own = await claimed(['fork: true'], true, withFork);
+  const o = await deliver(own.ctx, own.dir, readState(own.dir), { ...own.request, resume: resume('Bot') }, 'footer', undefined);
+  assert.equal(o.ok, true, JSON.stringify(o));
+  assert.ok(heads(own.forkBare).includes(`air/7-2 ${own.sha}`));
+  assert.deepEqual(own.fg.pulls.map((p) => p.head), ['bot:air/7-2']);
 });
 
 test('draft: false from a fork opens a ready PR; draft: true without a fork opens a draft on the repo itself', SLOW, async () => {
-  const ready = await claimed(['fork: carol', 'draft: false'], 'carol', (gh) => {
-    gh.addRepo('carol/service', 'o/service');
-    gh.setPermission('carol/service', 'bot', 'write');
-    gh.setPermission('carol/service', 'alice', 'write');
-  });
+  const ready = await claimed(['fork: true', 'draft: false'], true, withFork);
   const r = await deliver(ready.ctx, ready.dir, readState(ready.dir), ready.request, 'footer', undefined);
   assert.equal(r.ok, true, JSON.stringify(r));
-  assert.deepEqual(ready.fg.pulls.map((p) => [p.head, p.draft]), [['carol:air/7', undefined]]);
+  assert.deepEqual(ready.fg.pulls.map((p) => [p.head, p.draft]), [['bot:air/7', undefined]]);
   assert.doesNotMatch(r.ok ? r.comment : '', /draft/);
 
-  const same = await claimed(['draft: true'], undefined, (gh) => {
+  const same = await claimed(['draft: true'], false, (gh) => {
     gh.setPermission('o/service', 'bot', 'write');
     gh.setPermission('o/service', 'alice', 'write');
   });
@@ -162,28 +172,20 @@ test('draft: false from a fork opens a ready PR; draft: true without a fork open
 });
 
 test('a lost PR response is found again by its cross-repo head', SLOW, async () => {
-  const w = await claimed(['fork: carol'], 'carol', (gh) => {
-    gh.addRepo('carol/service', 'o/service');
-    gh.setPermission('carol/service', 'bot', 'write');
-    gh.setPermission('carol/service', 'alice', 'write');
-  });
+  const w = await claimed(['fork: true'], true, withFork);
   w.fg.failNextPull = true;
   const r = await deliver(w.ctx, w.dir, readState(w.dir), w.request, 'footer', undefined);
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(w.fg.pulls.length, 1);
-  assert.ok(w.fg.calls.includes(`api repos/o/service/pulls?state=open&head=${encodeURIComponent('carol:air/7')} --method GET`), w.fg.calls.join('\n'));
+  assert.ok(w.fg.calls.includes(`api repos/o/service/pulls?state=open&head=${encodeURIComponent('bot:air/7')} --method GET`), w.fg.calls.join('\n'));
 });
 
-test('a checkpoint pushes to the fork too, with no pull request', SLOW, async () => {
-  const w = await claimed(['fork: carol'], 'carol', (gh) => {
-    gh.addRepo('carol/service', 'o/service');
-    gh.setPermission('carol/service', 'bot', 'write');
-    gh.setPermission('carol/service', 'alice', 'write');
-  });
+test("a checkpoint pushes to the fork too, with no pull request, and names the fork's owner", SLOW, async () => {
+  const w = await claimed(['fork: true'], true, withFork);
   const upBefore = heads(w.up);
   const c = await checkpoint(w.ctx, w.dir, readState(w.dir), w.request);
-  assert.deepEqual(c.resume?.branches, [{ repo: 'service', branch: 'air/7', sha: w.sha }]);
-  assert.match(c.text, /pushed to branch `air\/7` of https:\/\/github\.com\/carol\/service\.git/);
+  assert.deepEqual(c.resume?.branches, [{ repo: 'service', branch: 'air/7', sha: w.sha, owner: 'bot' }]);
+  assert.match(c.text, /pushed to branch `air\/7` of https:\/\/github\.com\/bot\/service\.git/);
   assert.ok(heads(w.forkBare).includes(`air/7 ${w.sha}`));
   assert.deepEqual(heads(w.up), upBefore);
   assert.deepEqual(w.fg.pulls, []);

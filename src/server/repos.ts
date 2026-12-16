@@ -1,7 +1,7 @@
 // The `repos` checks a server makes before it claims (spec/v0.md §5 Repos, §6 `pr`): every entry that gets a
-// pull request is on the requests repo's host, its author may write to where it is pushed (the repo, or its
-// `fork` unless that is this server's own) and this server's account can push there; then every entry is
-// resolved to the commit it names now.
+// pull request is on the requests repo's host, and this server's account can push where it goes: with `fork`,
+// its own fork (there, or to be created), and otherwise the repo itself, which the author may write to too;
+// then every entry is resolved to the commit it names now.
 import type { RepoInfo, RequestsRepo } from '../gh/index.ts';
 import { code, type RepoEntry, type Request } from '../request/index.ts';
 import { githubRepo, resolveRepo, type ResolveOptions } from '../lib/index.ts';
@@ -22,7 +22,7 @@ export type RepoCheck =
 export interface RepoCheckOptions {
   gh: RequestsRepo;
   request: Request;
-  /** The issue author, whose write access a pull request needs. */
+  /** The issue author, whose write access a pull request to the repo itself (without `fork`) needs. */
   author: string;
   /** This server's account, which pushes. */
   viewer: string;
@@ -42,25 +42,29 @@ export function isForkOf(info: RepoInfo, target: string): boolean {
 }
 
 /**
- * A `fork` entry's fork `push` (spec §6): `exists` as a fork of `target`, or `create`, missing but this server's
- * own to create when it first pushes. Anything else is a refusal: missing under another account, or a repo
- * that isn't a fork of `target`.
+ * A `fork` entry (spec §6): this server's own fork `push` of `target` is there, or can be created when it first
+ * pushes. An account's own repo is pushable, so nobody's role is read. A repo of that name that isn't a fork of
+ * `target` stops only this server; a `target` that doesn't allow forking stops every server.
  */
-async function forkCheck(o: RepoCheckOptions, name: string, push: string, target: string, owner: string): Promise<'exists' | 'create' | RepoCheck> {
-  let info;
-  try {
-    info = await o.gh.repoInfo(push);
-  } catch (e) {
-    return { ok: false, requester: false, message: `${name}: could not look up the fork ${push}: ${e instanceof Error ? e.message : String(e)}` };
+async function forkCheck(o: RepoCheckOptions, name: string, push: string, target: string): Promise<RepoCheck | undefined> {
+  const lookup = async (repo: string) => {
+    try {
+      return await o.gh.repoInfo(repo);
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) };
+    }
+  };
+  const info = await lookup(push);
+  if (info && 'error' in info) return { ok: false, requester: false, message: `${name}: could not look up the fork ${push}: ${info.error}` };
+  if (info) {
+    if (isForkOf(info, target)) return undefined;
+    return { ok: false, requester: false, message: `${name}: this server's account has ${info.fullName}, which is not a fork of ${target}${info.parent ? ` (it is a fork of ${info.parent})` : ''}, so it can't fork ${target} there` };
   }
-  if (!info) {
-    if (same(owner, o.viewer)) return 'create';
-    return { ok: false, requester: true, message: `${name}: the fork ${push} doesn't exist, and air creates a missing fork only for a server running as ${owner}; fork ${target} to ${owner} first` };
-  }
-  if (!isForkOf(info, target)) {
-    return { ok: false, requester: true, message: `${name}: ${info.fullName} is not a fork of ${target}${info.parent ? ` (it is a fork of ${info.parent})` : ''}, so \`fork: ${owner}\` can't deliver there` };
-  }
-  return 'exists';
+  // Missing: created at the first push, if the target may be forked.
+  const up = await lookup(target);
+  if (up && 'error' in up) return { ok: false, requester: false, message: `${name}: could not look up ${target}: ${up.error}` };
+  if (up && !up.allowForking) return { ok: false, requester: true, message: `${name}: ${target} doesn't allow forking, so \`fork: true\` can't deliver there` };
+  return undefined;
 }
 
 export async function checkRepos(o: RepoCheckOptions): Promise<RepoCheck> {
@@ -77,24 +81,20 @@ export async function checkRepos(o: RepoCheckOptions): Promise<RepoCheck> {
     const name = `\`repos[${i}]\` (${code(entry.path)})`;
     const target = githubRepo(entry.url, o.ghHost);
     if ('error' in target) return { ok: false, requester: true, message: `${name}: ${target.error}; \`deliver: pr\` can only push there` };
-    // With `fork`, only the fork is pushed to: the checks are on it, and the target needs nothing of anyone.
-    let push = target.repo;
-    if (entry.fork !== undefined) {
-      push = `${entry.fork}/${target.repo.split('/')[1]}`;
-      const fork = await forkCheck(o, name, push, target.repo, entry.fork);
-      if (fork !== 'exists') {
-        if (fork === 'create') continue;
-        return fork;
-      }
+    // With `fork`, only this server's own fork is pushed to, on anyone's request but only on air's own branches
+    // (spec §6): the target and the fork need nothing of the author.
+    if (entry.fork) {
+      const refused = await forkCheck(o, name, `${o.viewer}/${target.repo.split('/')[1]}`, target.repo);
+      if (refused) return refused;
+      continue;
     }
+    const push = target.repo;
     // Our own access first: without push, GitHub won't tell us anyone's role (403, read as none), and the
     // requester would be blamed for the server's lack.
     const mine = await role(push, o.viewer);
     if (mine !== 'write' && mine !== 'maintain' && mine !== 'admin') {
       return { ok: false, requester: false, message: `${name}: this server's account (${o.viewer}) can't push to ${push} (${typeof mine === 'string' ? `${mine} access` : mine.error})` };
     }
-    // The server's own fork is pushed to on anyone's request, but only on air's own branches (spec §6).
-    if (entry.fork !== undefined && same(entry.fork, o.viewer)) continue;
     const author = await role(push, o.author);
     if (typeof author !== 'string') return { ok: false, requester: false, message: `${name}: could not read @${o.author}'s permission on ${push}: ${author.error}` };
     if (!WRITE.includes(author)) {
