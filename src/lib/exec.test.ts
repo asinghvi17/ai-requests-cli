@@ -1,5 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +14,26 @@ function tmp(): string {
   const d = mkdtempSync(join(tmpdir(), 'air-exec-'));
   dirs.push(d);
   return d;
+}
+
+/** Whether `pid` still runs. A zombie doesn't: a killed orphan stays one until its new parent (init or the CI
+ * runner's subreaper) reaps it, which can take a while, and `kill(pid, 0)` succeeds on it until then. */
+function runs(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw e;
+  }
+  const stat = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim();
+  return stat !== '' && !stat.startsWith('Z');
+}
+async function gone(pid: number) {
+  const end = Date.now() + 5000;
+  while (runs(pid)) {
+    if (Date.now() > end) assert.fail(`pid ${pid} still runs`);
+    await sleep(25);
+  }
 }
 
 const SERVER_ENV = {
@@ -53,17 +74,14 @@ test('a timeout kills the whole process group, background children included', as
   const r = await exec(['sh', '-c', `sleep 30 & echo $! > ${d}/bg; sleep 30`], { cwd: d, env: childEnv({}), log, timeoutMs: 300 });
   assert.equal(r.timedOut, true);
   assert.ok(Date.now() - t0 < 10_000);
-  const bg = Number(readFileSync(join(d, 'bg'), 'utf8'));
-  await sleep(100);
-  assert.throws(() => process.kill(bg, 0), /ESRCH/);
+  await gone(Number(readFileSync(join(d, 'bg'), 'utf8')));
 });
 
 test('background children are reaped when the command exits', async () => {
   const d = tmp();
   const r = await exec(['sh', '-c', `sleep 30 & echo $! > ${d}/bg`], { cwd: d, env: childEnv({}), log: join(d, 'log') });
   assert.equal(r.code, 0);
-  await sleep(100);
-  assert.throws(() => process.kill(Number(readFileSync(join(d, 'bg'), 'utf8')), 0), /ESRCH/);
+  await gone(Number(readFileSync(join(d, 'bg'), 'utf8')));
 });
 
 test('a log that cannot be opened throws without leaking the /dev/null fd', () => {
