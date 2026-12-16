@@ -118,17 +118,18 @@ describe('tmux integration', { skip: hasTmux ? false : 'tmux not installed' }, (
   test('send pastes a long multi-line message into the pane as one bracketed paste, then presses Enter', async () => {
     // A stand-in TUI: bracketed paste on, raw input; it saves what it reads up to the first bare Enter. It says
     // `ready` only once raw mode is on and it is reading: a paste that came sooner met a cooked tty, whose line
-    // discipline echoes, edits and cuts long lines (a CI flake on Linux and macOS).
+    // discipline echoes, edits and cuts long lines (a CI flake on Linux and macOS). It writes a temp file and
+    // renames it: the test polls for `out`, and could otherwise read it created but still empty (a macOS CI flake).
     const out = join(dir, 'pasted.txt');
     const reader = join(dir, 'reader.ts');
     writeFileSync(reader, [
-      "import { writeFileSync } from 'node:fs';",
+      "import { writeFileSync, renameSync } from 'node:fs';",
       'process.stdin.setRawMode(true);',
       "let got = '';",
       "process.stdin.on('data', (d) => {",
       "  got += d.toString('utf8');",
       "  const end = got.indexOf('\\x1b[201~');",
-      "  if (end >= 0 && got.slice(end + 6).includes('\\r')) { writeFileSync(process.argv[2], got); process.exit(0); }",
+      "  if (end >= 0 && got.slice(end + 6).includes('\\r')) { writeFileSync(process.argv[2] + '.tmp', got); renameSync(process.argv[2] + '.tmp', process.argv[2]); process.exit(0); }",
       '});',
       "process.stdout.write('\\x1b[?2004hready\\n');",
     ].join('\n'));
