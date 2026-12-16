@@ -49,7 +49,7 @@ export function fakeGitHub(opts: { repo?: string; viewer?: string; viewerAssocia
   const repo = opts.repo ?? 'o/requests';
   const me = opts.viewer ?? 'bot';
   const st: Store = store ?? {
-    nextId: 1000, issues: new Map(), permissions: new Map(), pulls: new Map(), repos: new Map([[repo.toLowerCase(), { fullName: repo }]]),
+    nextId: 1000, issues: new Map(), permissions: new Map(), pulls: new Map(), repos: new Map([[repo.toLowerCase(), { fullName: repo, allowForking: true }]]),
     labels: new Set(['ai-request']), log: [],
   };
   const clock = () => new Date(Date.UTC(2026, 10, 7, 12, 0, 0) + st.nextId * 1000).toISOString();
@@ -72,7 +72,7 @@ export function fakeGitHub(opts: { repo?: string; viewer?: string; viewerAssocia
   const gh: FakeGitHub = {
     repo, issues, permissions, pulls, repos: st.repos, labels: st.labels, log: st.log,
     addRepo(fullName, parent, source) {
-      st.repos.set(fullName.toLowerCase(), { fullName, ...(parent ? { parent, source: source ?? parent } : {}) });
+      st.repos.set(fullName.toLowerCase(), { fullName, ...(parent ? { parent, source: source ?? parent } : {}), allowForking: true });
     },
     as(viewer, association) {
       return fakeGitHub({ repo, viewer, viewerAssociation: association ?? 'OWNER' }, st);
@@ -194,7 +194,12 @@ export function fakeGitHub(opts: { repo?: string; viewer?: string; viewerAssocia
       log.push(`createFork ${r}`);
       const parent = st.repos.get(r.toLowerCase());
       if (!parent) throw new GhError('not_found', 'Not Found (HTTP 404)', 404);
-      // As GitHub: an existing fork of the same network is returned; another repo in the way gets a `-1` name.
+      if (!parent.allowForking) throw new GhError('forbidden', 'Forking is disabled (HTTP 403)', 403);
+      // As GitHub: an existing fork of the same network is returned, whatever its name; another repo in the way
+      // gets a `-1` name.
+      const network = parent.source ?? parent.fullName;
+      const mine = [...st.repos.values()].find((x) => x.fullName.toLowerCase().startsWith(`${me.toLowerCase()}/`) && x.source === network);
+      if (mine) return mine.fullName;
       const name = r.split('/')[1]!;
       let fullName = `${me}/${name}`;
       for (let k = 1; st.repos.has(fullName.toLowerCase()); k++) {

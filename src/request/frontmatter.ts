@@ -45,15 +45,18 @@ export interface RepoEntry {
   path: string;
   /** `none`: read-only, never pushed. Absent: delivered as the request's `deliver` says. */
   deliver?: 'none';
-  /** `deliver: pr` only: the owner of the fork (`<fork>/<name>`) the branch is pushed to; the PR is cross-repo. */
-  fork?: string;
+  /**
+   * `deliver: pr` only: the branch is pushed to the serving account's own fork of the repo
+   * (`<login>/<name>`), and the PR is cross-repo.
+   */
+  fork?: true;
   /** `deliver: pr` only, as written: whether the PR is a draft. Absent: a draft exactly when `fork` is set (`isDraft`). */
   draft?: boolean;
 }
 
 /** Whether the entry's pull request is opened as a draft: `draft`, or by default exactly when it comes from a fork. */
 export function isDraft(entry: RepoEntry): boolean {
-  return entry.draft ?? entry.fork !== undefined;
+  return entry.draft ?? entry.fork === true;
 }
 
 /** `https://<host>/<owner>/<name>[.git]`, the URL shape a `repos` entry with `fork` must have: owner and name. */
@@ -61,22 +64,26 @@ const OWNER_NAME_URL = /^https:\/\/[^/]+\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(
 
 /**
  * Where `deliver: pr` pushes the entry's branch (spec/v0.md §6): with `fork`, the fork
- * `https://<host>/<fork>/<name>.git` on the url's host; otherwise the entry's own `url`.
+ * `https://<host>/<login>/<name>.git` of the serving account `login`, on the url's host; otherwise the
+ * entry's own `url`.
  */
-export function pushUrl(entry: RepoEntry): string {
+export function pushUrl(entry: RepoEntry, login: string): string {
   if (entry.fork === undefined) return entry.url;
   const m = OWNER_NAME_URL.exec(entry.url);
   if (!m) throw new Error(`${entry.url} has no owner and name to fork`);
-  return `https://${new URL(entry.url).host}/${entry.fork}/${m[2]}.git`;
+  return `https://${new URL(entry.url).host}/${login}/${m[2]}.git`;
 }
 
-/** A GitHub account or organization name: what `fork` names. */
+/** A GitHub account name: the owner of a fork that holds a checkpoint branch (`resume.branches[].owner`). */
 export const LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 /** `resume`: where an earlier claim's checkpoint left off (written by `air retry` from a `partial` result). */
 export interface Resume {
-  /** Per repo (by `path`), the pushed checkpoint branch and the commit to continue from. */
-  branches: { repo: string; branch: string; sha: string }[];
+  /**
+   * Per repo (by `path`), the pushed checkpoint branch and the commit to continue from; `owner`, for a repo
+   * with `fork`, is the account whose fork the branch was pushed to.
+   */
+  branches: { repo: string; branch: string; sha: string; owner?: string }[];
   /** The checkpoint's `out/`, zipped. */
   out?: Asset;
 }
@@ -641,7 +648,7 @@ function validateFields(entries: Map<string, Entry>, closeLine: number, errors: 
     if (deliver && deliver !== 'pr' && reposOk) {
       repos.forEach((r, i) => {
         const line = repoLines[i]!.pushes;
-        if (line !== undefined) err(line, 'value', `\`repos[${i}]\` sets \`${r.fork !== undefined ? 'fork' : 'draft'}\`, which only \`deliver: pr\` uses; \`deliver: ${deliver}\` pushes nothing`);
+        if (line !== undefined) err(line, 'value', `\`repos[${i}]\` sets \`${r.fork ? 'fork' : 'draft'}\`, which only \`deliver: pr\` uses; \`deliver: ${deliver}\` pushes nothing`);
       });
     }
   }
@@ -712,10 +719,8 @@ function repoEntry(item: Scalar | MapNode, name: string, err: Report): { entry: 
     if (k && deliver) fail(k.line, 'value', `\`${name}\` has \`deliver: none\`, so it is never pushed: drop \`${k === fork ? 'fork' : 'draft'}\``);
   }
   if (fork) {
-    const owner = url && OWNER_NAME_URL.exec(url.value)?.[1];
-    if (!LOGIN_RE.test(fork.value)) fail(fork.line, 'value', `\`${name}.fork\` must be a GitHub account or organization name (letters, digits and \`-\`, not first): \`${fork.value}\``);
-    else if (url && !owner) fail(fork.line, 'value', `\`${name}.fork\` needs \`${name}.url\` to be https://HOST/OWNER/NAME, so the fork is ${fork.value}/NAME`);
-    else if (owner && owner.toLowerCase() === fork.value.toLowerCase()) fail(fork.line, 'value', `\`${name}.fork\` names ${fork.value}, which owns the repo itself; omit \`fork\` to push there, or name the account whose fork to push to`);
+    if (fork.quoted || fork.value !== 'true') fail(fork.line, 'type', `\`${name}.fork\` must be \`true\`, unquoted (push to the serving account's own fork); omit it to push to the repo itself`);
+    else if (url && !OWNER_NAME_URL.test(url.value)) fail(fork.line, 'value', `\`${name}.fork\` needs \`${name}.url\` to be https://HOST/OWNER/NAME, so the fork is <volunteer>/NAME`);
   }
   if (draft && (draft.quoted || !['true', 'false'].includes(draft.value))) fail(draft.line, 'type', `\`${name}.draft\` must be \`true\` or \`false\`, unquoted`);
   if (path && !isSafePath(path.value)) {
@@ -728,7 +733,7 @@ function repoEntry(item: Scalar | MapNode, name: string, err: Report): { entry: 
   if (ref) entry.ref = ref.value;
   if (pr) entry.pr = Number(pr.value);
   if (deliver) entry.deliver = 'none';
-  if (fork) entry.fork = fork.value;
+  if (fork) entry.fork = true;
   if (draft) entry.draft = draft.value === 'true';
   const lines: RepoLines = { item: item.line };
   if (ref) lines.ref = ref.line;
@@ -758,24 +763,27 @@ export function checkResume(v: Value, name: string, line: number, err: Report, r
   } else if (branchesE && branchesE.value.kind === 'list') {
     branchesE.value.items.forEach((item, i) => {
       const at = `${name}.branches[${i}]`;
-      const b = scalarMap(item, at, item.line, ['repo', 'branch', 'sha'], [], fail);
+      const b = scalarMap(item, at, item.line, ['repo', 'branch', 'sha'], ['owner'], fail);
       if (!b) return void (bad = true);
-      const [repo, branch, sha] = [b.get('repo'), b.get('branch'), b.get('sha')];
+      const [repo, branch, sha, owner] = [b.get('repo'), b.get('branch'), b.get('sha'), b.get('owner')];
       if (!repo || !branch || !sha) return void (bad = true);
       if (!isSafePath(repo.value)) fail(repo.line, 'value', `\`${at}.repo\` must be a repo's \`path\`, a relative folder under \`repo/\``);
       else if (repos) {
         const target = repos.find((r) => r.path === repo.value);
         if (!target) fail(repo.line, 'value', `\`${at}.repo\` must be the \`path\` of an entry in \`repos\`; none checks out into \`repo/${repo.value}\``);
         else if (target.deliver === 'none') fail(repo.line, 'value', `\`${at}.repo\` names \`${repo.value}\`, which has \`deliver: none\`: read-only repos have no checkpoint branch`);
+        else if (target.fork && !owner) fail(item.line, 'missing', `\`${at}\` is for \`${repo.value}\`, which has \`fork\`: it needs \`owner\`, the account whose fork holds the branch`);
+        else if (!target.fork && owner) fail(owner.line, 'value', `\`${at}.owner\` is only for a repo with \`fork\`; \`${repo.value}\`'s branch is in the repo itself`);
       }
+      if (owner && !LOGIN_RE.test(owner.value)) fail(owner.line, 'value', `\`${at}.owner\` must be a GitHub account name (letters, digits and \`-\`, not first): \`${owner.value}\``);
       if (!isGitRef(branch.value)) fail(branch.line, 'value', `\`${at}.branch\` is not a valid branch name: \`${branch.value}\``);
-      else if (repos?.find((r) => r.path === repo.value)?.fork !== undefined && !/^air\/[0-9]+(?:-[0-9]+)?$/.test(branch.value)) {
+      else if (owner && !/^air\/[0-9]+(?:-[0-9]+)?$/.test(branch.value)) {
         // A fork is pushed with the server's credentials whoever asks (§6): only air's own branches there.
         fail(branch.line, 'value', `\`${at}.branch\` is in a fork, where air pushes only \`air/<N>\` and \`air/<N>-<k>\` branches: \`${branch.value}\``);
       }
       if (!isSha(sha.value)) fail(sha.line, 'value', `\`${at}.sha\` must be a full commit SHA (40 or 64 lowercase hex digits)`);
       if (branches.some((x) => x.repo === repo.value)) fail(repo.line, 'value', `\`${name}.branches\` lists \`${repo.value}\` twice`);
-      branches.push({ repo: repo.value, branch: branch.value, sha: sha.value });
+      branches.push({ repo: repo.value, branch: branch.value, sha: sha.value, ...(owner ? { owner: owner.value } : {}) });
     });
   }
   if (!outE && !(branchesE?.value.kind === 'list' && branchesE.value.items.length > 0)) fail(line, 'missing', `\`${name}\` needs a \`branches\` entry, \`out\` or both`);
@@ -882,7 +890,7 @@ export function nonStringErrors(entries: Map<string, Entry>, typed: readonly str
 }
 
 /** Fields whose values are integers or booleans rather than strings. */
-const TYPED_FIELDS = ['air', 'context.bytes', 'repos.pr', 'repos.draft', 'resume.out.bytes'];
+const TYPED_FIELDS = ['air', 'context.bytes', 'repos.pr', 'repos.fork', 'repos.draft', 'resume.out.bytes'];
 
 /** What a YAML 1.2 (core schema) parser makes of a plain scalar, if not a string. */
 export function yamlNonStringKind(v: string): 'null' | 'boolean' | 'number' | undefined {

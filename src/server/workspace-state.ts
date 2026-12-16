@@ -118,6 +118,8 @@ export interface State {
   author: string;
   url: string;
   host: string;
+  /** This server's GitHub login: it pushes, and owns the fork a `fork` entry is pushed to. */
+  login: string;
   nonce: string;
   /** The claim comment, once it is posted. */
   claimCommentId?: number;

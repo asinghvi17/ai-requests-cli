@@ -212,7 +212,9 @@ const assetLines = (a: Asset, indent: string) =>
 export function formatResume(r: Resume): string[] {
   const q = yamlScalar;
   const y = ['resume:'];
-  if (r.branches.length) y.push('  branches:', ...r.branches.flatMap((b) => [`    - repo: ${q(b.repo)}`, `      branch: ${q(b.branch)}`, `      sha: ${q(b.sha)}`]));
+  if (r.branches.length) y.push('  branches:', ...r.branches.flatMap((b) => [
+    `    - repo: ${q(b.repo)}`, `      branch: ${q(b.branch)}`, `      sha: ${q(b.sha)}`, ...(b.owner ? [`      owner: ${q(b.owner)}`] : []),
+  ]));
   if (r.out) y.push('  out:', ...assetLines(r.out, '    '));
   return y;
 }

@@ -39,10 +39,9 @@ If there's none, ask for it and pass `--repo OWNER/NAME` to every `air` command 
   its effort's dollars is stopped early as `partial`.
 - **deliver**: `pr` when the result is code changes. Each repo without `deliver: none` must use a branch
   `ref`, and each one gets its own PR. For a repo the user can push to, the branch goes there. For one
-  they can't, such as an upstream open-source repo, add `fork: <owner>` to its entry: the branch goes to
-  `<owner>/<name>`, a fork of it, and a draft PR is opened upstream from there (`draft: false` for a ready
-  one). The user needs write access to that fork, and so does the volunteer, unless `<owner>` is the
-  volunteer's own account. Ask the user whose fork to use; the usual answer is their own. `artifact` when
+  they can't, such as an upstream open-source repo, add `fork: true` to its entry: the branch goes to the
+  volunteer's own fork of it, and a draft PR is opened upstream from there (`draft: false` for a ready
+  one). Nobody needs write access upstream, and the user needs none on the fork. `artifact` when
   the result is files, such as data or a report with figures. Those go in `$AIR_OUT` and come back as a
   zip. Use `comment` only for a short text answer.
 - `model` (`small`/`medium`/`large`): the least model tier, default `medium`. Effort doesn't set it: use

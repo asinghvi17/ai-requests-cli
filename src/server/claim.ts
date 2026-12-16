@@ -176,7 +176,7 @@ export async function claim(opts: ClaimOptions): Promise<ClaimResult> {
   // Recorded before the claim is posted: a claim cut off part way (a crash, a restart) is then found by the
   // next `air serve`, which gives it back, instead of holding the issue with no server acting on it.
   const dir = createWorkspace(opts.root, {
-    version: 1, repo: gh.repo, issue: n, title: issue.title, author: issue.author, url: issue.url, host, nonce,
+    version: 1, repo: gh.repo, issue: n, title: issue.title, author: issue.author, url: issue.url, host, login: viewer, nonce,
     repos, phase: 'claiming', createdAt: t, updatedAt: t,
   }, body);
   const listed = repos.length === 0 ? '' : `\n\nIf this claim holds, it checks out these repos at:\n\n${repos.map((r) => `- ${code(r.path)}: \`${r.sha}\``).join('\n')}`;

@@ -100,7 +100,8 @@ const PARTIAL: AirResult = {
   prs: [],
   report: 'comment',
   resume: {
-    branches: [{ repo: 'service', branch: 'air/12', sha: SHA }, { repo: 'deps/client', branch: 'air/12-2', sha: '1'.repeat(40) }],
+    // `owner`: the account whose fork holds a `fork` repo's branch.
+    branches: [{ repo: 'service', branch: 'air/12', sha: SHA }, { repo: 'deps/client', branch: 'air/12-2', sha: '1'.repeat(40), owner: 'carol' }],
     out: { url: 'https://github.com/o/requests/releases/download/air-artifacts/air-12-aaaaaaaa-out.zip', sha256: 'a'.repeat(64), bytes: 4096 },
   },
   usage: { harness: 'claude', tier: 'large', before_pct: 12, after_pct: 31.5, attempts: 2 },

@@ -196,22 +196,19 @@ async function deliverArtifact(ctx: ServeContext, dir: string, state: State, foo
 const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
 
 /**
- * Before the first push to a `fork` entry's fork (§6): checks again that it is a fork of the entry's repo, or,
- * if it is missing and this server's own, creates it with gh. A missing fork of anyone else throws: the claim
- * checks said it was there.
+ * Before the first push to a `fork` entry's fork (§6), this server's own: checks again that it is a fork of the
+ * entry's repo, or, if it is missing, creates it with gh.
  */
 async function ensureFork(ctx: ServeContext, state: State, entry: RepoEntry): Promise<void> {
   const repo = githubRepo(entry.url, ctx.ghHost);
   if ('error' in repo) throw new Error(repo.error);
   const target = repo.repo;
-  const fork = `${entry.fork}/${target.split('/')[1]}`;
+  const fork = `${state.login}/${target.split('/')[1]}`;
   const info = await ctx.gh.repoInfo(fork);
   if (info) {
     if (!isForkOf(info, target)) throw new Error(`${info.fullName} is not a fork of ${target}; air pushes only to a fork of it`);
     return;
   }
-  const viewer = await ctx.gh.viewer();
-  if (entry.fork!.toLowerCase() !== viewer.toLowerCase()) throw new Error(`the fork ${fork} doesn't exist, and air creates a missing fork only for a server running as ${entry.fork}`);
   const made = await ctx.gh.createFork(target);
   // GitHub names a fork `<name>-1` when the account has another repo called `<name>`: that is not where we push.
   if (made.toLowerCase() !== fork.toLowerCase()) throw new Error(`GitHub forked ${target} to ${made}, not ${fork}`);
@@ -224,15 +221,15 @@ type Pushed = { ok: true; branch: string; sha: string } | { ok: false; none: boo
 /**
  * Pushes the agent's work in `repo/<path>` (§6), or says why there is nothing to push: no commits beyond the
  * commit the entry resolved to when claimed. A resumed request continues its checkpoint's branch (`resume`,
- * §11): the push moves that branch on, as long as it still points where the checkpoint left it. Otherwise the
- * work goes to the first free `air/<N>[-k]` branch of the entry's fork, with `fork`, or of its url. The chosen
- * branch and the pushed commit are recorded per repo, so a retry pushes the same branch. Transient failures
- * throw.
+ * §11): the push moves that branch on, as long as it still points where the checkpoint left it, and, with
+ * `fork`, is in this server's own fork. Otherwise the work goes to the first free `air/<N>[-k]` branch of this
+ * server's fork, with `fork`, or of the entry's url. The chosen branch and the pushed commit are recorded per
+ * repo, so a retry pushes the same branch. Transient failures throw.
  */
 async function pushWork(ctx: ServeContext, dir: string, state: State, request: Request, entry: RepoEntry): Promise<Pushed> {
   const repoDir = join(dir, 'repo', entry.path);
-  // Where the branch goes: the entry's fork if it names one (never the entry's url then), else its url.
-  const url = pushUrl(entry);
+  // Where the branch goes: with `fork`, this server's own fork (never the entry's url then), else the url.
+  const url = pushUrl(entry, state.login);
   const base = state.repos.find((r) => r.path === entry.path)?.sha;
   if (!base) throw new Error(`the claim recorded no commit for repo/${entry.path}`);
   const done = repoRecord(dir, entry.path);
@@ -270,14 +267,17 @@ async function pushWork(ctx: ServeContext, dir: string, state: State, request: R
   if (!head || !/^[0-9a-f]{40,64}$/.test(head)) {
     return { ok: false, none: true, detail: `no commits beyond \`${base.slice(0, 12)}\`. Uncommitted changes are not delivered.` };
   }
-  if (entry.fork !== undefined) await ensureFork(ctx, state, entry);
+  if (entry.fork) await ensureFork(ctx, state, entry);
   const ls = await g(['ls-remote', '--heads', '--', url]);
   if (ls.code !== 0) throw new Error(`git ls-remote failed: ${ls.stderr.trim()}`);
   const heads = new Map(ls.stdout.split('\n').filter(Boolean).map((l) => {
     const [sha, ref] = l.split('\t');
     return [ref!.replace(/^refs\/heads\//, ''), sha!] as const;
   }));
-  const checkpoint = request.resume?.branches.find((b) => b.repo === entry.path);
+  const resumed = request.resume?.branches.find((b) => b.repo === entry.path);
+  // A checkpoint in another server's fork can't be moved on from here: the work, which holds the checkpoint's
+  // commits, goes to a new branch of this server's own fork.
+  const checkpoint = resumed && (!entry.fork || resumed.owner?.toLowerCase() === state.login.toLowerCase()) ? resumed : undefined;
   let branch = done.branch;
   let force = ['--force'];
   if (checkpoint) {
@@ -303,8 +303,8 @@ async function pushWork(ctx: ServeContext, dir: string, state: State, request: R
   return { ok: true, branch, sha: head };
 }
 
-/** A pull request's head: the pushed branch, as `<fork>:<branch>` when it is in the entry's fork. */
-const headOf = (entry: RepoEntry, branch: string) => (entry.fork !== undefined ? `${entry.fork}:${branch}` : branch);
+/** A pull request's head: the pushed branch, as `<login>:<branch>` when it is in this server's fork. */
+const headOf = (state: State, entry: RepoEntry, branch: string) => (entry.fork ? `${state.login}:${branch}` : branch);
 
 /** Room in a pull request's body for the `Part of` line and each sibling's line. */
 const PR_LINE_ROOM = 512;
@@ -353,7 +353,7 @@ async function deliverPr(ctx: ServeContext, dir: string, state: State, request: 
       continue;
     }
     // From a fork, the PR is cross-repo: its head is `<fork>:<branch>`.
-    const head = headOf(entry, pushed.branch);
+    const head = headOf(state, entry, pushed.branch);
     const pr = {
       title: `air: ${state.title} (#${state.issue})`, head, base: entry.ref!, body: prBody(ctx, state, summary, []),
       ...(isDraft(entry) ? { draft: true } : {}),
@@ -382,7 +382,7 @@ async function deliverPr(ctx: ServeContext, dir: string, state: State, request: 
     }
   }
   const prs = opened.map(({ entry, rec }) => ({ repo: entry.path, url: rec.prUrl! }));
-  const list = opened.map(({ entry, rec }) => `- ${code(entry.path)}: ${isDraft(entry) ? 'draft ' : ''}${rec.prUrl} from branch \`${headOf(entry, rec.branch!)}\``).join('\n');
+  const list = opened.map(({ entry, rec }) => `- ${code(entry.path)}: ${isDraft(entry) ? 'draft ' : ''}${rec.prUrl} from branch \`${headOf(state, entry, rec.branch!)}\``).join('\n');
   const rest = without.length ? `\n\nNo pull request for:\n\n${without.join('\n')}` : '';
   return { ok: true, comment: `Opened ${opened.length === 1 ? 'a pull request' : `${opened.length} pull requests`}:\n\n${list}${rest}\n\n${footer}\n\n${doneResult(state, 'pr', usage, { prs })}` };
 }
@@ -405,8 +405,8 @@ export async function checkpoint(ctx: ServeContext, dir: string, state: State, r
     if (!delivers(request, entry) || !existsSync(join(dir, 'repo', entry.path))) continue;
     const pushed = await pushWork(ctx, dir, state, request, entry);
     if (pushed.ok) {
-      resume.branches.push({ repo: entry.path, branch: pushed.branch, sha: pushed.sha });
-      lines.push(`- ${code(entry.path)}: the agent's commits, pushed to branch \`${pushed.branch}\` of ${pushUrl(entry)} (\`${pushed.sha.slice(0, 12)}\`). Uncommitted changes are not kept.`);
+      resume.branches.push({ repo: entry.path, branch: pushed.branch, sha: pushed.sha, ...(entry.fork ? { owner: state.login } : {}) });
+      lines.push(`- ${code(entry.path)}: the agent's commits, pushed to branch \`${pushed.branch}\` of ${pushUrl(entry, state.login)} (\`${pushed.sha.slice(0, 12)}\`). Uncommitted changes are not kept.`);
     } else {
       lines.push(`- ${code(entry.path)}: nothing pushed: ${pushed.detail}`);
     }

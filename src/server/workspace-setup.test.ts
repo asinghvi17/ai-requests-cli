@@ -206,8 +206,8 @@ test('a resumed request checks out its checkpoint branch in the repo it names', 
   assert.match(task, new RegExp(`- \`repo/service/\`: ${SERVICE} checked out at the earlier work's checkpoint, \`${bare.dangling}\` on branch \`air/7\``));
 });
 
-test('a resumed request with `fork` fetches its checkpoint from the fork, where it was pushed', { timeout: 60_000 }, async () => {
-  // The fork holds a checkpoint commit the target doesn't.
+test("a resumed request with `fork` fetches its checkpoint from its owner's fork, where it was pushed", { timeout: 60_000 }, async () => {
+  // carol's server left a checkpoint commit in carol's fork, which the target doesn't have; bot serves it now.
   const FORK = 'https://github.com/carol/service.git';
   const d = mkdtempSync(join(tmpdir(), 'air-setup-fork-'));
   dirs.push(d);
@@ -222,13 +222,12 @@ test('a resumed request with `fork` fetches its checkpoint from the fork, where 
   const sha = git(work, 'rev-parse', 'HEAD');
   assert.throws(() => execFileSync('git', ['--git-dir', bare.bare, 'cat-file', '-e', sha], { stdio: 'ignore' }), 'not in the target');
   const b = body([
-    'repos:', `  - url: ${SERVICE}`, '    ref: main', '    fork: carol', 'deliver: pr',
-    'resume:', '  branches:', '    - repo: service', '      branch: air/7', `      sha: "${sha}"`,
+    'repos:', `  - url: ${SERVICE}`, '    ref: main', '    fork: true', 'deliver: pr',
+    'resume:', '  branches:', '    - repo: service', '      branch: air/7', `      sha: "${sha}"`, '      owner: carol',
   ], SECTIONS + CONTEXT);
   const gh = fakeGitHub();
   gh.addIssue({ number: 7, body: b, author: 'alice' });
-  gh.addRepo('carol/service', 'o/service');
-  for (const login of ['alice', 'bot']) gh.setPermission('carol/service', login, 'write');
+  gh.addRepo('bot/service', 'o/service');
   const root = mkdtempSync(join(tmpdir(), 'air-setup-'));
   dirs.push(root);
   const env = insteadOfAll([[bare.bare, SERVICE], [forkBare, FORK]], SERVER_ENV);
@@ -240,7 +239,7 @@ test('a resumed request with `fork` fetches its checkpoint from the fork, where 
   assert.equal(git(join(won.dir, 'repo', 'service'), 'rev-parse', 'HEAD'), sha);
   assert.equal(git(join(won.dir, 'repo', 'service'), 'rev-parse', '--abbrev-ref', 'HEAD'), 'air/7');
   const task = readFileSync(join(won.dir, 'AIR_TASK.md'), 'utf8');
-  assert.match(task, /- `repo\/service\/`: a draft against `main` of https:\/\/github.com\/o\/service.git, from the fork https:\/\/github.com\/carol\/service.git\n/);
+  assert.match(task, /- `repo\/service\/`: a draft against `main` of https:\/\/github.com\/o\/service.git, from the fork https:\/\/github.com\/bot\/service.git\n/);
 });
 
 test('a clone that fails fails the request before setup runs, naming the repo', async () => {

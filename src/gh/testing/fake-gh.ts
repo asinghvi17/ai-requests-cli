@@ -77,7 +77,7 @@ export function fakeGh(gh: FakeGitHub): FakeGh {
         const rank = ['read', 'triage', 'write', 'maintain', 'admin'].indexOf(m[1] === gh.repo ? await gh.viewerPermission() : 'none');
         const permissions = { pull: rank >= 0, triage: rank >= 1, push: rank >= 2, maintain: rank >= 3, admin: rank >= 4 };
         return ok({
-          full_name: info.fullName, fork: info.parent !== undefined, permissions,
+          full_name: info.fullName, fork: info.parent !== undefined, permissions, allow_forking: info.allowForking,
           ...(info.parent ? { parent: { full_name: info.parent }, source: { full_name: info.source ?? info.parent } } : {}),
         });
       }

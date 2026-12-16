@@ -79,7 +79,7 @@ test('the daily sweep starts with the local cleanup: an ended workspace past its
   const make = (issue: number, ago: number) => {
     const at = new Date(s.now().getTime() - ago).toISOString();
     return createWorkspace(s.root, {
-      version: 1, repo: 'o/requests', issue, title: 't', author: 'a', url: 'u', host: 'box', nonce: 'aaaaaaaaaaaa', repos: [], phase: 'failed', createdAt: at, updatedAt: at,
+      version: 1, repo: 'o/requests', issue, title: 't', author: 'a', url: 'u', host: 'box', login: 'bot', nonce: 'aaaaaaaaaaaa', repos: [], phase: 'failed', createdAt: at, updatedAt: at,
     }, 'body');
   };
   const old = make(1, KEEP_MS + HOUR), recent = make(2, HOUR);

@@ -889,3 +889,38 @@ DELETE did no work and still looked fine.
 - The claim comment says what the server will check out if the claim holds, instead of "checked out at"
   before setup ran: rewording was simpler than a second comment after setup.
 - `air fetch` refuses a result with nothing in it (a released one) before creating `DIR`.
+
+## 2026-12-15: `fork` is the serving account's own fork (spec v0 §2, §6, §11; 0.6.0)
+
+Decided by Anshul. `fork: <owner>` (0.5.0) asked the requester to name whose fork the branch goes to, but a
+requester can't know which volunteer will claim the issue, and a volunteer running air has their own
+account and nothing else. So `fork` is now a boolean, `fork: true`, and the fork is always the serving
+account's own, `<login>/<name>`.
+
+- Serve pushes only `air/<N>[-k]` branches to `<login>/<name>`, creates it if it is missing, checks it is a
+  fork of the target (its `parent` or `source`) before the claim and again before the first push, and refuses
+  a fork GitHub made under another name (renamed, or `-1`). The PR is cross-repo, `<login>:air/<N>`.
+- Removed, with everything for foreign owners: the "fork under another account is missing" comment and
+  skip, the requester-write-on-fork check (requesters need no access on the fork; Anshul confirmed), the
+  server-push check on the fork (an account's own repo is pushable), and the lint rules on the owner's
+  format and on the owner being the target's owner.
+- Lint: `fork` is `true`, unquoted. `fork: false` is an error too, not a second way to say "no fork": omit
+  the key.
+- `draft` is unchanged: `true` by default with `fork`, and `draft: false` is allowed (Anshul confirmed PRs
+  needn't always be drafts).
+- The claim-time check is now whether the server can push to its own fork: an existing one must be a fork of
+  the target, and a missing one needs a target that allows forking. GitHub reports that as the repo's
+  `allow_forking`, in the same `repos/{owner}/{repo}` response, so a target with forking off is refused
+  before the claim, with a comment (no server could deliver it). A repo under the server's account with the
+  fork's name that isn't a fork of the target stops only that server: it is refused without a comment, for
+  another server.
+- Where a checkpoint lives now depends on who served it. `resume.branches` entries (in a `partial` result and
+  in the front matter `air retry` writes from it) get `owner`, the login whose fork holds the branch:
+  required for a repo with `fork`, an error otherwise. Resume setup and `air fetch` fetch from
+  `<owner>/<name>`. A server resuming from another server's checkpoint can't push to that fork, so it pushes
+  a new `air/<N>[-k]` to its own fork; the branch holds the checkpoint's commits, since the workspace starts
+  from them. The alternative, deriving the owner from the result comment's author, would not reach the
+  server that resumes, which reads only the body.
+- The workspace state records the server's `login` at claim time; delivery, the checkpoint and `AIR_TASK.md`
+  use it rather than asking gh again.
+- Pushes to `air/*` on a volunteer's fork trigger any GitHub Actions enabled there; docs/serving.md says so.

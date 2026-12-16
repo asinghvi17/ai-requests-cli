@@ -90,6 +90,8 @@ export interface RepoInfo {
   /** For a fork: the repo it was forked from, and the root of its fork network (`owner/name`). */
   parent?: string;
   source?: string;
+  /** Whether the repo may be forked: GitHub's `allow_forking` (an organization can turn it off). */
+  allowForking: boolean;
 }
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -218,7 +220,7 @@ export function requestsRepo(repo: string, gh: Gh = createGh()): RequestsRepo {
     },
     async repoInfo(target) {
       checkRepo(target);
-      let r: { full_name: string; fork?: boolean; parent?: { full_name: string }; source?: { full_name: string } };
+      let r: { full_name: string; fork?: boolean; parent?: { full_name: string }; source?: { full_name: string }; allow_forking?: boolean };
       try {
         r = await gh.api(`repos/${target}`);
       } catch (e) {
@@ -229,6 +231,8 @@ export function requestsRepo(repo: string, gh: Gh = createGh()): RequestsRepo {
         fullName: r.full_name,
         ...(r.fork && r.parent ? { parent: r.parent.full_name } : {}),
         ...(r.fork && r.source ? { source: r.source.full_name } : {}),
+        // Absent on hosts that don't have the setting: forking is allowed there.
+        allowForking: r.allow_forking !== false,
       };
     },
     async createFork(target) {

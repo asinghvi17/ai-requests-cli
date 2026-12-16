@@ -64,14 +64,18 @@ It starts the agent in a new tmux window and, once the agent's input box is up, 
 its first message. The task stays in `AIR_TASK.md` in the workspace, for the agent to read again. When the
 agent finishes, air delivers the result as a comment, a pull request or an artifact, as the request asks.
 
-For `deliver: pr`, air checks before it claims that your account can push where the branch goes, and
-that the requester can too. That is the repo itself, or with `fork: <owner>` on a repo, the fork
-`<owner>/<name>`: air checks through the GitHub API that it is a fork of the repo, pushes only there and
-opens a cross-repo pull request, a draft by default. If `<owner>` is your own account, air skips the
-requester check, pushes only `air/<N>` branches, and creates the fork with gh the first time it pushes if
-you don't have it yet. A fork under someone else's account that doesn't exist, or a repo under the fork's
-name that isn't a fork, gets a comment on the request and no claim. A repo or fork you can't push to is
-skipped without a comment, for another server.
+For `deliver: pr`, air checks before it claims that your account can push where the branch goes. Without
+`fork`, that is the repo itself, and the requester must be able to write there too. With `fork: true` on a
+repo, it is your own fork, `<your login>/<name>`: air checks through the GitHub API that it is a fork of the
+repo, pushes only `air/<N>` branches there and opens a cross-repo pull request, a draft by default. If you
+don't have the fork yet, air creates it with gh the first time it pushes; a repo that doesn't allow forking
+gets a comment on the request and no claim. The requester needs no access to your fork. A repo you can't
+push to, or a repo of yours under the fork's name that isn't a fork of the target, is skipped without a
+comment, for another server.
+
+Pushes to `air/<N>` on your fork trigger any GitHub Actions workflows enabled on that fork, and they run
+with your fork's settings and minutes. GitHub disables workflows on a new fork until you enable them in its
+Actions tab, so this only matters if you turned them on.
 
 A request runs on the model tier its `model` names (`small`, `medium`, `large`; default `medium`), mapped by
 `[models.HARNESS]` in the config. Effort doesn't pick the tier: an S request without `model` runs on medium
