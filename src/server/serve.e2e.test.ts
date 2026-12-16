@@ -826,7 +826,8 @@ describe('air serve end to end', { skip: hasTmux ? false : 'tmux not installed' 
     await w.server.idle();
     assert.equal(status(w, 9), 'paused', 'not before the reset');
     w.clock.offset = 61_000;
-    await until(w, 'restarted', () => status(w, 9) === 'running');
+    // `running` is set when the window starts, before the agent logs its argv: wait for the second start's line.
+    await running(w, 9, 2);
     assert.equal(argvLog(job(w, 9)!.dir)[1]![0], '--resume');
     assert.deepEqual(stateLabels(w, 9), ['air:running']);
   });
